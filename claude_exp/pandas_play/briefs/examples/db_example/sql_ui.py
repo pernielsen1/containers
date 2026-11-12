@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-sql_ui.py [--port 8765] [--scripts-dir PATH] [--env prod|test] [--db NAME]
-          [--timeout 600] [--config PATH]
+sql_ui.py [--port 8765] [--scripts-dir PATH] [--timeout 600]
+          [--conn NAME] [--connections PATH]
 
 Local web client for run_sql.py (spec: briefs/sql_ui.md). Serves sql_ui.html
 on 127.0.0.1 only; scripts are real *.sql files in --scripts-dir (default
@@ -9,8 +9,12 @@ the sql/ subdirectory next to this file). Run saves the script, then runs
 run_sql.py on it as a subprocess and returns its combined output. Run & table does the
 same on a hidden temp copy of the script with a PRAGMA export to a temp csv appended, and
 returns that csv as a table (first MAX_ROWS rows).
---config is passed straight through to run_sql.py (overrides --env's
-config.json) -- used by the tests.
+Every run goes through a named connection from connections.json (any driver;
+the sqlite env/db now live there as sqlite_prod, sqlite_test, ...) -- --conn
+only preselects one in the page. User id and
+password for a driver that needs them are asked once in the page, kept in
+this process's memory only, and passed to run_sql.py through environment
+variables (never the command line). A failed connect forgets them.
 """
 import argparse
 import csv
@@ -25,25 +29,45 @@ import threading
 import time
 import uuid
 import zipfile
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from connections import DEFAULT_CONNECTIONS
+from credentials import Credentials, env_var_names
+from db_drivers import get_driver
+from db_drivers.base import EXIT_CONNECT_FAILED
+
 HERE = Path(__file__).resolve().parent
 SEG_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")   # one path segment, no leading dot
 NAME_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.sql$")
-DB_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 MAX_BODY = 1024 * 1024
 MAX_ROWS = 1000
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 NUMBER_RE = re.compile(r"^-?(0|[1-9][0-9]*)(,[0-9]+)?$")   # run_sql.py csv: decimal comma, no leading zeros
-DEFAULT_DB = "download"
 
 
 class BadRequest(Exception):
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, extra=None):
         super().__init__(message)
         self.status = status
+        self.extra = extra or {}
+
+
+def read_connections(server):
+    return json.loads(Path(server.connections).read_text(encoding="utf-8"))
+
+
+def conn_needs_credentials(server, conn):
+    """Validate conn against connections.json; True if its driver needs a user id/password."""
+    connections = read_connections(server)
+    if not isinstance(conn, str) or conn not in connections:
+        raise BadRequest(f"unknown connection: {conn!r}")
+    try:
+        return get_driver(connections[conn].get("driver")).needs_credentials
+    except ValueError as e:
+        raise BadRequest(str(e))
 
 
 def script_path(scripts_dir, name):
@@ -61,6 +85,52 @@ def script_path(scripts_dir, name):
     return path
 
 
+def dir_path(scripts_dir, name):
+    """A folder inside scripts_dir ('/'-separated, same segment rules as scripts)."""
+    bad = BadRequest(f"bad folder name: {name!r}")
+    if not isinstance(name, str):
+        raise bad
+    parts = name.split("/")
+    if not all(SEG_RE.match(p) and p not in (".", "..") for p in parts):
+        raise bad
+    root = scripts_dir.resolve()
+    path = (root / name).resolve()
+    if root not in path.parents:
+        raise bad
+    return path
+
+
+def file_command(scripts_dir, op, body):
+    """copy / rename (scripts, or folders with dir=true) and delete (a script,
+    or an EMPTY folder). Never overwrites: an existing target is a 409."""
+    is_dir = body.get("dir") is True
+    resolve = dir_path if is_dir else script_path
+    src = resolve(scripts_dir, body.get("name"))
+    if not src.exists() or src.is_dir() != is_dir:
+        raise BadRequest(f"{body.get('name')} not found", 404)
+    if op == "delete":
+        if is_dir:
+            if any(src.iterdir()):
+                raise BadRequest(f"folder not empty: {body.get('name')}")
+            src.rmdir()
+        else:
+            src.unlink()
+        return
+    if op == "copy" and is_dir:
+        raise BadRequest("copy works on scripts, not folders")
+    dst = resolve(scripts_dir, body.get("to"))
+    if not dst.parent.is_dir():
+        raise BadRequest(f"folder does not exist: {body.get('to')!r}")
+    if dst.exists():
+        raise BadRequest(f"{body.get('to')} already exists", 409)
+    if is_dir and src in dst.parents:
+        raise BadRequest("cannot move a folder into itself")
+    if op == "copy":
+        shutil.copyfile(src, dst)
+    else:
+        src.rename(dst)
+
+
 def list_scripts(scripts_dir):
     """(files, dirs): '/'-separated relative paths, sorted; dotted/odd names skipped."""
     root = scripts_dir.resolve()
@@ -76,13 +146,17 @@ def list_scripts(scripts_dir):
     return files, dirs
 
 
-def run_script(server, path, env, db):
-    cmd = [sys.executable, str(HERE / "run_sql.py"), str(path), "--env", env, "--db", db]
-    if server.config:
-        cmd += ["--config", str(server.config)]
+def run_script(server, path, conn):
+    cmd = [sys.executable, str(HERE / "run_sql.py"), str(path), "--conn", conn,
+           "--connections", str(server.connections)]
+    child_env = dict(os.environ)
+    cred = server.credentials.get(conn)
+    if cred:
+        user_var, password_var = env_var_names(conn)
+        child_env[user_var], child_env[password_var] = cred.user, cred.password
     start = time.time()
     proc = subprocess.Popen(cmd, cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace")
+                            text=True, encoding="utf-8", errors="replace", env=child_env)
     try:
         output, _ = proc.communicate(timeout=server.run_timeout)
         code = proc.returncode
@@ -91,7 +165,12 @@ def run_script(server, path, env, db):
         output, _ = proc.communicate()
         output = (output or "") + "\nTIMEOUT"
         code = -1
-    return {"exit": code, "output": output, "seconds": round(time.time() - start, 1)}
+    result = {"exit": code, "output": output, "seconds": round(time.time() - start, 1)}
+    if code == EXIT_CONNECT_FAILED:
+        server.credentials.pop(conn, None)       # wrong password / server down: ask again
+        result["needs_credentials"] = True
+        result["conn"] = conn
+    return result
 
 
 def read_table(csv_path):
@@ -153,7 +232,7 @@ def fix_core_dates(xlsx):
     return out.getvalue()
 
 
-def run_script_table(server, target, text, env, db):
+def run_script_table(server, target, text, conn):
     """Run text (the script as shown) plus a trailing PRAGMA export to a temp
     csv. The temp script sits next to the real one -- hidden by its leading
     dot, so it isn't listed -- so relative includes resolve as for Run."""
@@ -166,7 +245,7 @@ def run_script_table(server, target, text, env, db):
             body += "\n;"
         tmp_script.write_text(f"{body}\nPRAGMA export = '{out_csv.as_posix()}';\n",
                               encoding="utf-8", newline="")
-        result = run_script(server, tmp_script, env, db)
+        result = run_script(server, tmp_script, conn)
         if result["exit"] == 0 and out_csv.exists():
             result["table"] = read_table(out_csv)
         return result
@@ -208,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             fn()
         except BadRequest as e:
-            self.send_json(e.status, {"error": str(e)})
+            self.send_json(e.status, {"error": str(e), **e.extra})
         except Exception as e:  # keep the server alive, tell the client
             self.send_json(500, {"error": f"{type(e).__name__}: {e}"})
 
@@ -230,8 +309,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         elif url.path == "/api/scripts":
             files, dirs = list_scripts(srv.scripts_dir)
-            self.send_json(200, {"scripts": files, "dirs": dirs,
-                                 "env": srv.default_env, "db": srv.default_db})
+            connections = [{"name": n, "driver": c.get("driver"),
+                            "needs_credentials": conn_needs_credentials(srv, n)}
+                           for n, c in sorted(read_connections(srv).items())]
+            self.send_json(200, {"scripts": files, "dirs": dirs, "conn": srv.default_conn,
+                                 "connections": connections})
+        elif url.path == "/api/credentials":
+            # who is signed in per connection -- never the password
+            self.send_json(200, {"connections": {n: c.user for n, c in srv.credentials.items()}})
         elif url.path == "/api/script":
             name = parse_qs(url.query).get("name", [""])[0]
             path = script_path(srv.scripts_dir, name)
@@ -251,6 +336,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise BadRequest(f"folder does not exist: {body.get('name')!r}")
             target.write_text(str(body.get("text", "")), encoding="utf-8", newline="")
             self.send_json(200, {"ok": True})
+        elif path == "/api/credentials":
+            body = self.read_body()
+            conn, user, password = body.get("conn"), body.get("user"), body.get("password")
+            if not conn_needs_credentials(srv, conn):
+                raise BadRequest(f"connection {conn!r} needs no user id/password")
+            if not (isinstance(user, str) and user and isinstance(password, str)):
+                raise BadRequest("user and password must be strings, user not empty")
+            srv.credentials[conn] = Credentials(user, password)
+            self.send_json(200, {"ok": True})
+        elif path in ("/api/copy", "/api/rename", "/api/delete"):
+            body = self.read_body()
+            if not srv.run_lock.acquire(blocking=False):     # a running script may include any file
+                raise BadRequest("a run is in progress", 409)
+            try:
+                file_command(srv.scripts_dir, path.rsplit("/", 1)[1], body)
+            finally:
+                srv.run_lock.release()
+            self.send_json(200, {"ok": True})
         elif path == "/api/export_xlsx":
             body = self.read_body()
             data = build_xlsx(body.get("columns"), body.get("rows"))
@@ -264,20 +367,20 @@ class Handler(BaseHTTPRequestHandler):
             target = script_path(srv.scripts_dir, body.get("name"))
             if not target.parent.is_dir():
                 raise BadRequest(f"folder does not exist: {body.get('name')!r}")
-            env = body.get("env")
-            if env not in ("prod", "test"):
-                raise BadRequest("env must be prod or test")
-            db = body.get("db") or DEFAULT_DB
-            if not isinstance(db, str) or not DB_RE.match(db):
-                raise BadRequest(f"bad db name: {db!r}")
+            conn = body.get("conn")
+            if not conn:
+                raise BadRequest("pick a connection")
+            if conn_needs_credentials(srv, conn) and conn not in srv.credentials:
+                raise BadRequest(f"user id and password needed for {conn}", 401,
+                                 {"needs_credentials": True, "conn": conn})
             if not srv.run_lock.acquire(blocking=False):
                 raise BadRequest("a run is already in progress", 409)
             try:
                 target.write_text(str(body.get("text", "")), encoding="utf-8", newline="")
                 if path == "/api/run":
-                    result = run_script(srv, target, env, db)
+                    result = run_script(srv, target, conn)
                 else:
-                    result = run_script_table(srv, target, str(body.get("text", "")), env, db)
+                    result = run_script_table(srv, target, str(body.get("text", "")), conn)
                 self.send_json(200, result)
             finally:
                 srv.run_lock.release()
@@ -285,15 +388,15 @@ class Handler(BaseHTTPRequestHandler):
             raise BadRequest("not found", 404)
 
 
-def create_server(scripts_dir, port=8765, env=None, db=DEFAULT_DB, timeout=600, config=None):
+def create_server(scripts_dir, port=8765, timeout=600, conn=None, connections=DEFAULT_CONNECTIONS):
     scripts_dir = Path(scripts_dir)
     scripts_dir.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.scripts_dir = scripts_dir
-    server.default_env = env
-    server.default_db = db
     server.run_timeout = timeout
-    server.config = config
+    server.default_conn = conn
+    server.connections = connections
+    server.credentials = {}     # conn name -> Credentials, in memory only
     server.run_lock = threading.Lock()
     return server
 
@@ -302,12 +405,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--scripts-dir", default=str(HERE / "sql"))
-    parser.add_argument("--env", choices=["prod", "test"])
-    parser.add_argument("--db", default=DEFAULT_DB)
     parser.add_argument("--timeout", type=int, default=600)
-    parser.add_argument("--config")
+    parser.add_argument("--conn", help="connection preselected in the page")
+    parser.add_argument("--connections", default=str(DEFAULT_CONNECTIONS))
     args = parser.parse_args()
-    server = create_server(args.scripts_dir, args.port, args.env, args.db, args.timeout, args.config)
+    server = create_server(args.scripts_dir, args.port, args.timeout, args.conn, args.connections)
     print(f"sql_ui: http://127.0.0.1:{server.server_address[1]}/  (scripts: {server.scripts_dir})")
     try:
         server.serve_forever()

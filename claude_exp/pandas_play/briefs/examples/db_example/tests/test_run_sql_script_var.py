@@ -1,7 +1,7 @@
 """Tests for PRAGMA script_var in run_sql.py: 'name=value' or
 'name=$ENVVAR', referenced later as ${name}.
 
-Run:  python3 -m unittest test_run_sql_script_var -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_script_var.py -v   (from db_example/)
 """
 import os
 import unittest

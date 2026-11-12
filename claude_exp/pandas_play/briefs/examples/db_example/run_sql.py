@@ -77,12 +77,15 @@ import argparse
 import os
 import re
 import shlex
-import sqlite3
+import sys
 from pathlib import Path
 
 import pandas as pd
 
-from config_loader import config_path_for_env, db_storage_dir
+from connections import DEFAULT_CONNECTIONS, legacy_connection, load_connection
+from credentials import SessionCredentials
+from db_drivers import DbConnectionError, get_driver
+from db_drivers.base import EXIT_CONNECT_FAILED
 from run_sql_udf import DEFAULT_UDF_CSV, register_udfs
 from load_table import TableLoader
 
@@ -122,6 +125,20 @@ def expand_vars(text, script_vars):
             raise SystemExit(f"undefined script variable ${{{m.group(1)}}} -- {text}")
         return script_vars[m.group(1)]
     return VAR_REF_RE.sub(sub, text)
+
+
+def frame_from_result(columns, rows):
+    """DataFrame for a result set. pandas turns an integer column holding a
+    NULL into float64 ('10.0' in the console / csv / table, and big unsigned
+    values lose digits), so such a column is kept as Python ints with None
+    for the NULLs. Real/decimal/text columns are left to pandas as before."""
+    df = pd.DataFrame(rows, columns=columns)
+    for i in range(len(columns)):
+        values = [row[i] for row in rows]
+        non_null = [v for v in values if v is not None]
+        if non_null and len(non_null) < len(values) and all(type(v) is int for v in non_null):
+            df.isetitem(i, pd.Series(values, dtype=object))
+    return df
 
 
 def directive_text(stmt):
@@ -230,13 +247,22 @@ def main():
     parser.add_argument("sql_script")
     parser.add_argument("--db", default="download")
     parser.add_argument("--output")
-    parser.add_argument("--env", choices=["prod", "test"], help="normal mode: db_example/<env>/config.json")
+    parser.add_argument("--env", choices=["prod", "test"], help="normal mode: envs/<env>/config.json")
     parser.add_argument("--config", help="explicit config.json path -- overrides --env")
+    parser.add_argument("--conn", help="named connection from connections.json (any driver)")
+    parser.add_argument("--connections", default=str(DEFAULT_CONNECTIONS), help="connections.json path")
     args = parser.parse_args()
 
-    if not args.env and not args.config:
-        raise SystemExit("pass --env prod|test (or --config <path> to override)")
-    config_path = args.config if args.config else config_path_for_env(args.env)
+    if args.conn and (args.env or args.config):
+        raise SystemExit("--conn cannot be combined with --env/--config")
+    if not args.conn and not args.env and not args.config:
+        raise SystemExit("pass --conn <name> (or --env prod|test, or --config <path>)")
+    if args.conn:
+        conn_cfg = load_connection(args.conn, args.connections)
+        conn_name = args.conn
+    else:
+        conn_cfg = legacy_connection(args.env, args.config, args.db)
+        conn_name = "sqlite"
 
     script_path = Path(args.sql_script)
     if not script_path.exists():
@@ -250,12 +276,22 @@ def main():
     if not statements:
         raise SystemExit(f"{script_path} contains no sql statements")
 
-    db_path = db_storage_dir(config_path) / (args.db if args.db.endswith(".db") else f"{args.db}.db")
-    conn = sqlite3.connect(db_path)
+    try:
+        driver_cls = get_driver(conn_cfg["driver"])
+    except ValueError as e:
+        raise SystemExit(str(e))
+    credentials = SessionCredentials().get(conn_name) if driver_cls.needs_credentials else None
+    driver = driver_cls(conn_cfg, credentials)
+    try:
+        driver.connect()
+    except DbConnectionError as e:
+        print(e, file=sys.stderr)
+        raise SystemExit(EXIT_CONNECT_FAILED)
 
     # UDFs must exist before any statement runs, so udf_extra pragmas are
-    # pre-scanned (their position in the script doesn't matter).
-    register_udfs(conn, DEFAULT_UDF_CSV)
+    # pre-scanned (their position in the script doesn't matter). sqlite only.
+    if driver.supports_udf:
+        register_udfs(driver.raw_connection, DEFAULT_UDF_CSV)
     script_vars = {}
     for stmt, source_path in statements:
         text = directive_text(stmt)
@@ -265,7 +301,9 @@ def main():
         udf_match = UDF_EXTRA_PRAGMA_RE.match(text)
         if udf_match:
             udf_match = UDF_EXTRA_PRAGMA_RE.match(expand_vars(text, script_vars))
-            register_udfs(conn, source_path.parent / udf_match.group(1))
+            if not driver.supports_udf:
+                raise SystemExit(f"PRAGMA udf_extra: not supported by the {driver.name} driver")
+            register_udfs(driver.raw_connection, source_path.parent / udf_match.group(1))
 
     # one TableLoader for the whole run -- PRAGMA load_table calls share
     # it, so field_definitions.csv is read once and cached, not per call.
@@ -278,7 +316,7 @@ def main():
     top_level_path = script_path.resolve()
     show_result = True
     result_df = None
-    last_cursor = None
+    last_result = None
     script_vars = {}
     for stmt, source_path in statements:
         if not directive_text(stmt):
@@ -311,7 +349,9 @@ def main():
         if load_table_match:
             # not a query -- doesn't touch result_df/last_cursor, same
             # as export above just reads them rather than setting them.
-            table_loader.load_from_pragma(conn, source_path.parent, load_table_match.group(1))
+            if not driver.supports_load_table:
+                raise SystemExit(f"PRAGMA load_table: not supported by the {driver.name} driver (sqlite only)")
+            table_loader.load_from_pragma(driver.raw_connection, source_path.parent, load_table_match.group(1))
             continue
         print_match = PRINT_PRAGMA_RE.match(directive_text(stmt))
         if print_match:
@@ -326,17 +366,15 @@ def main():
             if source_path == top_level_path:
                 show_result = value == "on"
             continue
-        cursor = conn.execute(stmt)
-        last_cursor = cursor
+        last_result = driver.execute(stmt)
         # non-SELECT statements (CREATE/INSERT/UPDATE/...) have no
-        # cursor.description -- only a SELECT's result carries forward.
-        if cursor.description is not None:
-            columns = [d[0] for d in cursor.description]
-            result_df = pd.DataFrame(cursor.fetchall(), columns=columns)
+        # columns -- only a SELECT's result carries forward.
+        if last_result.columns is not None:
+            result_df = frame_from_result(last_result.columns, last_result.rows)
         else:
             result_df = None
-    conn.commit()
-    conn.close()
+    driver.commit()
+    driver.close()
 
     if args.output:
         if result_df is None:
@@ -350,16 +388,16 @@ def main():
         # value to float64+NaN) -- fillna('') displays it as blank,
         # same as NULL means nothing, not the literal text "NaN".
         print(result_df.fillna("").to_string(index=False))
-    elif last_cursor is None:
+    elif last_result is None:
         # every statement in the script was commented out (or it had
         # none) -- nothing ever ran.
         print("no result set (nothing executed)")
-    elif last_cursor.rowcount >= 0:
+    elif last_result.rowcount >= 0:
         # last statement was an action query (INSERT/UPDATE/DELETE),
         # not a SELECT -- nothing to display, but say so rather than
         # exiting silently. rowcount is -1 for DDL (CREATE/DROP/...),
         # where "rows affected" isn't a meaningful concept.
-        print(f"no result set (action query) -- {last_cursor.rowcount} row(s) affected")
+        print(f"no result set (action query) -- {last_result.rowcount} row(s) affected")
     else:
         print("no result set (action query)")
 

@@ -42,7 +42,7 @@ def my_upper_3(const, name_a, name_b):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--env", choices=["prod", "test"], help="normal mode: db_example/<env>/config.json")
+    parser.add_argument("--env", choices=["prod", "test"], help="normal mode: envs/<env>/config.json")
     parser.add_argument("--config", help="explicit config.json path -- overrides --env")
     parser.add_argument("--db", default="download")
     args = parser.parse_args()

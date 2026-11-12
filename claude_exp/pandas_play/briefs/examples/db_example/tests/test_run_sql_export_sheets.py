@@ -4,7 +4,7 @@ each time, naming a sheet instead appends that sheet to the workbook
 at that path (even across an included child script), and repeating
 the same path+sheet in one run is an error.
 
-Run:  python3 -m unittest test_run_sql_export_sheets -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_export_sheets.py -v   (from db_example/)
 """
 import json
 import subprocess
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 
 
 class ExportSheetsCase(unittest.TestCase):

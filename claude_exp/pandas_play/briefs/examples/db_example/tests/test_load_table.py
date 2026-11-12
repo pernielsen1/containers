@@ -1,6 +1,6 @@
 """Tests for load_table.py's --encoding / --delimiter / --decimal options.
 
-Run:  python3 -m unittest test_load_table -v     (from db_example/)
+Run:  python3 -m pytest tests/test_load_table.py -v   (from db_example/)
 
 Uses table "table_1" because field_definitions.csv already types its
 a_number column as float.
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 
 
 class LoadTableCase(unittest.TestCase):

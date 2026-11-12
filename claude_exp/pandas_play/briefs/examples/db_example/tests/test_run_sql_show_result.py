@@ -2,7 +2,7 @@
 end-of-run display of the last result set (noise in a production
 stream). Only honoured in the top-level script, not in an include.
 
-Run:  python3 -m unittest test_run_sql_show_result -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_show_result.py -v   (from db_example/)
 """
 import json
 import subprocess
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 
 
 class ShowResultCase(unittest.TestCase):

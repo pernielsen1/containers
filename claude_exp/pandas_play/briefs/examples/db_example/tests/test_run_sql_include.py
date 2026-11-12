@@ -2,7 +2,7 @@
 statements in at that point, so a "mother script" can reuse shared setup
 (views, formatting) and keep control of its own PRAGMA export.
 
-Run:  python3 -m unittest test_run_sql_include -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_include.py -v   (from db_example/)
 """
 import json
 import subprocess
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 
 
 class IncludeCase(unittest.TestCase):

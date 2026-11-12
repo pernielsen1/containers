@@ -2,7 +2,7 @@
 script's already-open connection, using the same flags as load_table.py's
 CLI (minus db selection, since the connection already exists).
 
-Run:  python3 -m unittest test_run_sql_load_table -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_load_table.py -v   (from db_example/)
 """
 import json
 import subprocess
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 
 
 class LoadTablePragmaCase(unittest.TestCase):

@@ -1,7 +1,7 @@
 """Tests for PRAGMA print in run_sql.py: a plain console message at
 that point in the script -- e.g. instructions for a manual next step.
 
-Run:  python3 -m unittest test_run_sql_print -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_print.py -v   (from db_example/)
 """
 import json
 import subprocess
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 
 
 class PrintCase(unittest.TestCase):

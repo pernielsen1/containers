@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Builds test/input/{a_cust,c_cust,d_cust}.csv from prod/input's full
+Builds envs/test/input/{a_cust,c_cust,d_cust}.csv from envs/prod/input's full
 fixture data.
 
-Takes the first num_test_entries (from prod/config.json) rows of
-a_cust.csv, plus every a_key listed in test/input/usual_suspects.csv
+Takes the first num_test_entries (from envs/prod/config.json) rows of
+a_cust.csv, plus every a_key listed in envs/test/input/usual_suspects.csv
 (a hand-maintained list of a_keys that must always be in the test
 fixture, regardless of the head(num_test_entries) sample -- edit that
 file directly to add/remove one). Then follows the FK chain to pull in
@@ -14,7 +14,7 @@ a c_cust row no a_cust row points to, and a d_cust row no c_cust row
 points to -- so the test fixture still exercises the no-parent-link
 case.
 
-Note: usual_suspects.csv itself lives in test/input but is never
+Note: usual_suspects.csv itself lives in envs/test/input but is never
 overwritten by this script -- only a_cust/c_cust/d_cust.csv there are
 generated output.
 
@@ -27,8 +27,8 @@ from pathlib import Path
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
-PROD_DIR = HERE / "prod"
-TEST_DIR = HERE / "test"
+PROD_DIR = HERE / "envs" / "prod"
+TEST_DIR = HERE / "envs" / "test"
 
 
 def read_csv(path):

@@ -1,6 +1,6 @@
 """Tests for sql_ui.py (see briefs/sql_ui.md).
 
-Run:  python3 -m unittest test_sql_ui -v   (from db_example/)
+Run:  python3 -m pytest tests/test_sql_ui.py -v   (from db_example/)
 """
 import json
 import tempfile
@@ -25,8 +25,11 @@ class UiCase(unittest.TestCase):
         self.scripts.mkdir()
         self.cfg = self.dir / "config.json"
         self.cfg.write_text(json.dumps({"db_storage_dir": str(self.dir / "db")}))
-        self.server = sql_ui.create_server(self.scripts, port=0, config=self.cfg,
-                                           timeout=self.timeout)
+        self.conns = self.dir / "connections.json"
+        self.conns.write_text(json.dumps({
+            "sqlite_tmp": {"driver": "sqlite", "config": str(self.cfg), "db": "t"}}))
+        self.server = sql_ui.create_server(self.scripts, port=0, timeout=self.timeout,
+                                           connections=self.conns)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -47,7 +50,7 @@ class UiCase(unittest.TestCase):
             return e.code, json.loads(e.read() or b"null")
 
     def run_body(self, name="s.sql", text="PRAGMA print = 'hello';", **kw):
-        body = {"name": name, "text": text, "env": "test", "db": "t"}
+        body = {"name": name, "text": text, "conn": "sqlite_tmp"}
         body.update(kw)
         return body
 
@@ -63,7 +66,8 @@ class TestScripts(UiCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["scripts"], ["a.sql", "b.sql", "sub/c.sql"])
         self.assertEqual(data["dirs"], ["sub"])
-        self.assertEqual(data["db"], "download")
+        self.assertNotIn("env", data)      # env / db are gone: connections replace them
+        self.assertNotIn("db", data)
 
     def test_load_and_missing(self):
         (self.scripts / "a.sql").write_text("select 1;", encoding="utf-8")
@@ -134,21 +138,21 @@ class TestRun(UiCase):
         self.assertNotIn("old", data["output"])
         self.assertIn("new", (self.scripts / "s.sql").read_text())
 
-    def test_bad_env_db(self):
-        self.assertEqual(self.call("POST", "/api/run", self.run_body(env="dev"))[0], 400)
-        self.assertEqual(self.call("POST", "/api/run", self.run_body(env=""))[0], 400)
-        body = self.run_body()
-        del body["env"]
-        self.assertEqual(self.call("POST", "/api/run", body)[0], 400)
-        self.assertEqual(self.call("POST", "/api/run", self.run_body(db="a;b"))[0], 400)
-        self.assertEqual(self.call("POST", "/api/run", self.run_body(db="../x"))[0], 400)
+    def test_bad_conn(self):
+        for conn in ("nope", "", None, 5, "../x"):
+            with self.subTest(conn=conn):
+                self.assertEqual(self.call("POST", "/api/run", self.run_body(conn=conn))[0], 400)
 
-    def test_missing_db_defaults_to_download(self):
+    def test_env_and_db_are_no_longer_accepted(self):
+        body = {"name": "s.sql", "text": "PRAGMA print = 'x';", "env": "test", "db": "t"}
+        self.assertEqual(self.call("POST", "/api/run", body)[0], 400)
+        self.assertEqual(self.call("POST", "/api/run_table", body)[0], 400)
+
+    def test_connection_decides_the_database_file(self):
         body = self.run_body(text="CREATE TABLE t(a); INSERT INTO t VALUES (1);")
-        del body["db"]
         status, data = self.call("POST", "/api/run", body)
         self.assertEqual((status, data["exit"]), (200, 0))
-        self.assertTrue((self.dir / "db" / "download.db").exists())
+        self.assertTrue((self.dir / "db" / "t.db").exists())
 
     def test_relative_include(self):
         (self.scripts / "shared.sql").write_text("PRAGMA print = 'from shared';")
@@ -204,8 +208,8 @@ class TestRunTable(UiCase):
         _, listing = self.call("GET", "/api/scripts")
         self.assertEqual(listing["scripts"], ["sub/inc.sql", "sub/r.sql"])
 
-    def test_bad_env_and_name_rejected(self):
-        self.assertEqual(self.call("POST", "/api/run_table", self.run_body(env="dev"))[0], 400)
+    def test_bad_conn_and_name_rejected(self):
+        self.assertEqual(self.call("POST", "/api/run_table", self.run_body(conn="nope"))[0], 400)
         self.assertEqual(self.call("POST", "/api/run_table", self.run_body(name="../x.sql"))[0], 400)
 
 
@@ -316,9 +320,8 @@ class TestBrowser(UiCase):
         p = self.page
         p.click("text=a.sql")
         self.assertIn("smoke", p.input_value("#editor"))
-        self.assertTrue(p.is_disabled("#run"))          # no env chosen yet
-        p.select_option("#env", "test")
-        p.fill("#db", "t")
+        self.assertTrue(p.is_disabled("#run"))          # no connection chosen yet
+        p.select_option("#conn", "sqlite_tmp")
         p.fill("#editor", "PRAGMA print = 'edited';")
         self.assertIn("*", p.inner_text(".tab.active"))   # unsaved marker
         p.click("#save")
@@ -327,6 +330,45 @@ class TestBrowser(UiCase):
         p.click("#run")
         p.wait_for_function("document.querySelector('#status').innerText.includes('exit 0')")
         self.assertIn("edited", p.inner_text("#output"))
+
+    PREVENTED = """() => !document.dispatchEvent(new KeyboardEvent('keydown',
+        {key: 's', ctrlKey: true, cancelable: true, bubbles: true}))"""
+
+    def test_ctrl_s_saves_the_script(self):
+        p = self.page
+        p.click("text=a.sql")
+        p.fill("#editor", "PRAGMA print = 'via ctrl-s';")
+        p.keyboard.press("Control+s")
+        p.wait_for_function("!document.querySelector('.tab.active').innerText.includes('*')")
+        self.assertIn("via ctrl-s", (self.scripts / "a.sql").read_text())
+
+    def test_ctrl_s_never_reaches_the_browser(self):
+        p = self.page
+        self.assertTrue(p.evaluate(self.PREVENTED))      # nothing open
+        p.click("text=a.sql")
+        self.assertTrue(p.evaluate(self.PREVENTED))      # clean tab
+        p.fill("#editor", "x")
+        self.assertTrue(p.evaluate(self.PREVENTED))      # dirty tab (this one saves)
+
+    def test_ctrl_s_on_clean_tab_does_nothing(self):
+        p = self.page
+        p.click("text=a.sql")
+        dialogs = []
+        p.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+        before = (self.scripts / "a.sql").stat().st_mtime_ns
+        p.keyboard.press("Control+s")
+        p.wait_for_timeout(300)
+        self.assertEqual(dialogs, [])
+        self.assertEqual((self.scripts / "a.sql").stat().st_mtime_ns, before)
+
+    def test_ctrl_s_on_untitled_tab_asks_for_a_name(self):
+        p = self.page
+        p.click("#newtab")
+        p.fill("#editor", "PRAGMA print = 'new';")
+        p.once("dialog", lambda d: d.accept("fresh.sql"))
+        p.keyboard.press("Control+s")
+        p.wait_for_function("document.querySelector('.tab.active').innerText.includes('fresh.sql')")
+        self.assertIn("new", (self.scripts / "fresh.sql").read_text())
 
     def test_new_script_from_empty_folder(self):
         p = self.page
@@ -343,8 +385,7 @@ class TestBrowser(UiCase):
         (self.scripts / "slow.sql").write_text(TestRunLimits.slow_script(None), encoding="utf-8")
         p.reload()
         p.click("text=slow.sql")
-        p.select_option("#env", "test")
-        p.fill("#db", "t")
+        p.select_option("#conn", "sqlite_tmp")
         p.click("#run")
         p.wait_for_timeout(1500)                        # several ticks while running
         self.assertTrue(p.is_disabled("#run"))
@@ -355,8 +396,7 @@ class TestBrowser(UiCase):
         p = self.page
         (self.scripts / "b.sql").write_text("PRAGMA print = 'bee';", encoding="utf-8")
         p.reload()
-        p.select_option("#env", "test")
-        p.fill("#db", "t")
+        p.select_option("#conn", "sqlite_tmp")
         p.click("#side >> text=a.sql")
         p.click("#side >> text=b.sql")
         self.assertEqual(p.locator(".tab").count(), 2)
@@ -395,9 +435,8 @@ class TestBrowser(UiCase):
         (self.scripts / "q.sql").write_text("SELECT 1 AS n, 'x' AS s;", encoding="utf-8")
         p.reload()
         p.click("#side >> text=q.sql")
-        self.assertTrue(p.is_disabled("#runtable"))     # no env yet
-        p.select_option("#env", "test")
-        p.fill("#db", "t")
+        self.assertTrue(p.is_disabled("#runtable"))     # no connection yet
+        p.select_option("#conn", "sqlite_tmp")
         self.assertTrue(p.is_hidden("#grid"))
         p.click("#runtable")
         p.wait_for_selector("#grid table")
@@ -419,8 +458,7 @@ class TestBrowser(UiCase):
         if js:
             p.evaluate("() => {" + js + "}")      # statement block: evaluate would call a function value
         p.click("#side >> text=q.sql")
-        p.select_option("#env", "test")
-        p.fill("#db", "t")
+        p.select_option("#conn", "sqlite_tmp")
         p.click("#runtable")
         p.wait_for_selector("#grid table")
 

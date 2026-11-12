@@ -1,5 +1,14 @@
 # sql_ui — local web client for run_sql.py
 
+> **Superseded in part (connections work).** This is the original build spec. Since then:
+> `--env` / `--db` / `--config` and the env / db controls were **removed** from sql_ui -- every
+> run goes through a named connection from `connections.json` (`--conn`, `--connections`;
+> `/api/run` and `/api/run_table` take `{"name","text","conn"}`; `/api/scripts` returns
+> `connections`). Added: `/api/credentials` (user id / password kept in server memory),
+> `/api/copy`, `/api/rename`, `/api/delete` with a right-click menu, Ctrl+S / F2 / Delete.
+> Everything else below still holds. Current behaviour and the API:
+> `examples/db_example/db_example.md` ("Connections and database drivers", "Simple UI").
+
 ## Goal
 Edit, save and run SQL scripts from a browser instead of VS Code + command prompt.
 Results are NOT shown as a grid: scripts write them with `PRAGMA export`.

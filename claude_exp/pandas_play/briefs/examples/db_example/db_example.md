@@ -11,8 +11,17 @@ Run everything from this directory with `python3`.
 ```
 db_example/
   config_loader.py        reads db_storage_dir from a config.json
+  connections.json        named connections: sqlite_prod, sqlite_test, mysql_local, db2_local
+  connections.py          loads connections.json; maps the legacy --env/--db/--config to sqlite
+  credentials.py          user id / password: env vars, else one hidden prompt per session
+  db_drivers/             one file per database (see "Connections and database drivers")
+    base.py               DbDriver / NetworkDbDriver contract, QueryResult, DbConnectionError
+    db_sqlite.py          SqliteDriver (the only one with UDFs and PRAGMA load_table)
+    db_mysql.py           MysqlDriver (pymysql)
+    db_db2.py             Db2Driver (ibm_db_dbi) -- not yet verified against a real DB2
+    __init__.py           driver registry: register_driver() / get_driver()
   load_table.py           csv/xlsx -> SQLite table
-  run_sql.py              run a .sql script, display / export the last result set
+  run_sql.py              run a .sql script on any connection, display / export the last result set
   sql_ui.py / sql_ui.html simple browser UI for run_sql.py (scripts live in sql/)
   run_sql_udf.py          UDF loader + built-in UDFs (my_upper)
   udf_definitions.csv     the always-registered UDFs
@@ -21,32 +30,100 @@ db_example/
   create_sp.py            older demo: registering a function by hand (see "UDFs" below)
   field_definitions.csv   column typing for load_table.py
   load.sh / load_test.sh  load prod/test fixtures
-  build_test_input.py     builds test/input from prod/input
-  test_sql_ui.py          tests for sql_ui.py (server API + Playwright browser tests)
-  test_run_sql_udf.py     unit + end-to-end tests for the UDF feature
-  test_anacredit_postal_code.py  tests for the postal code class and its UDFs
-  test_run_sql_include.py tests for PRAGMA include
-  test_run_sql_load_table.py  tests for PRAGMA load_table
-  test_run_sql_print.py   tests for PRAGMA print
-  test_run_sql_show_result.py  tests for PRAGMA show_result
-  test_run_sql_script_var.py  tests for PRAGMA script_var
-  test_run_sql_comment_only.py tests for skipping fully-commented-out statements
-  test_run_sql_export_sheets.py  tests for PRAGMA export --sheet
-  test_run_sql_split.py   tests for the statement splitter (';' in comments/strings)
-  test_load_table.py      CLI tests for --encoding/--delimiter/--decimal
-  test_table_loader.py    tests for the TableLoader class (caching, aliases, ...)
-  prod/  test/            each has its own config.json and input/ directory
+  build_test_input.py     builds envs/test/input from envs/prod/input
+  pytest.ini              pytest settings (tests live in tests/)
+  tests/                  every test_*.py -- run with `python3 -m pytest` (see "Tests")
+  envs/prod/  envs/test/  each has its own config.json and input/ directory
+  sql/                    the scripts sql_ui shows; sample folders sqlite_test/, mysql_test/, db2_test/
   samples/                small self-contained examples (own config.json)
 ```
 
 ## Environments and config
 
-`--env prod|test` selects `<env>/config.json`; `--config PATH` overrides that with any
+`--env prod|test` selects `envs/<env>/config.json`; `--config PATH` overrides that with any
 config.json (e.g. `samples/config.json`). The one field that matters is `db_storage_dir`:
 where the `.db` files live. It is deliberately a local temp directory, **not** a synced
 OneDrive folder -- a live SQLite file must not be synced. `{TEMP}` in the value is replaced
 by the `TEMP` environment variable. `samples/sync.sh` copies the closed `.db` files into
 `onedrive_sync_dir` as one-way at-rest snapshots.
+
+These sqlite environments are what the `sqlite_prod` / `sqlite_test` connections point at
+(next section).
+
+## Connections and database drivers
+
+`run_sql.py` is no longer tied to sqlite. Every run goes through a **driver**, chosen by a
+named **connection** in `connections.json`:
+
+```json
+{
+  "sqlite_prod": {"driver": "sqlite", "env": "prod", "db": "download"},
+  "sqlite_test": {"driver": "sqlite", "env": "test", "db": "download"},
+  "mysql_local": {"driver": "mysql", "host": "127.0.0.1", "port": 3306},
+  "db2_local":   {"driver": "db2", "host": "localhost", "port": 50000, "database": "SAMPLE"}
+}
+```
+
+An entry holds the connection's details and never a password. `python3 run_sql.py script.sql
+--conn mysql_local` runs on that connection (`--connections PATH` to use another file). The
+older `--env/--db/--config` flags still work -- they are turned into a sqlite connection --
+but cannot be combined with `--conn`. Add as many sqlite entries as you like, e.g. a second
+`.db` file: `{"driver": "sqlite", "env": "test", "db": "mydb"}`.
+
+| Driver | Package | Notes |
+|---|---|---|
+| `sqlite` | stdlib | file in the env's `db_storage_dir`; the only driver with UDFs (`PRAGMA udf_extra`, `udf_definitions.csv`) and `PRAGMA load_table` |
+| `mysql` | `pymysql` | `host`, `port` (3306), optional `database` (or `USE db;` in the script) |
+| `db2` | `pip install ibm_db` | `host`, `port` (50000), `database` (required), optional `"security": "SSL"`. Verified only against a stand-in module so far -- first real run: `sql/db2_test/01_hello.sql` |
+
+`PRAGMA print`, `export`, `include`, `show_result` and `script_var` are handled by `run_sql.py`
+itself and work on every driver. `PRAGMA udf_extra` and `PRAGMA load_table` stop with a clear
+message on a driver that doesn't support them.
+
+### User id and password
+
+A driver that needs a login (mysql, db2) gets it from `credentials.py`:
+
+1. the environment variables `SQL_USER_<CONN>` and `SQL_PASSWORD_<CONN>` (connection name
+   upper-cased, anything but letters/digits becomes `_`, e.g. `SQL_USER_MYSQL_LOCAL`), else
+2. a prompt for the user id and a hidden prompt for the password.
+
+Asked at most once per session and **never written to disk or put on a command line**. On the
+command line a session is one `run_sql.py` run, so `export` the two variables in your shell if
+you don't want to be asked every time. `sql_ui.py` is long-lived: it asks once in a dialog,
+keeps the answer in the server's memory, and hands it to `run_sql.py` through environment
+variables.
+
+If the connect fails (wrong password, server down) `run_sql.py` prints one line -- the password
+is masked -- and exits with code **3**; `sql_ui` then forgets the credentials and asks again.
+
+### The local MySQL test container
+
+`~/containers/claude_exp/company_id_ora/compose_mysql.yaml` (`mysql:8.0`, port 3306). To get a
+`per` user:
+
+```
+cd ~/containers/claude_exp/company_id_ora
+PN_MYSQL_USER=per PN_MYSQL_PASSWORD=password_per docker compose -f compose_mysql.yaml up -d
+```
+
+(the same value also becomes the root password -- fine for a local test container; wait for
+"ready for connections" in `docker logs company_id_ora-mysql-1`). The Oracle XE container in the
+same folder needs about 1.2 GB of free memory to create its database; it failed on the
+2 GB WSL default, which is why MySQL is used here.
+
+### Adding a driver
+
+1. Create `db_drivers/db_<name>.py` with a subclass of `DbDriver` -- or `NetworkDbDriver` if it
+   needs a user id/password; the prompt / env-var handling comes with it. Implement
+   `connect()`, `execute(stmt)` (return a `QueryResult(columns, rows, rowcount)`; `columns` is
+   `None` for an action query), `commit()` and `close()`. On a failed connect raise
+   `DbConnectionError` with a message that does not contain the password.
+2. Register it in `db_drivers/__init__.py`: `register_driver("<name>", <Class>)`.
+3. Add a connection with `"driver": "<name>"` to `connections.json`.
+
+Set `supports_udf` / `supports_load_table` only if the driver really has them. `db_db2.py` is
+the shortest worked example.
 
 ## Loading data -- `load_table.py`
 
@@ -96,10 +173,14 @@ orphan rows) and then loads it with `load.sh --env test`.
 ## Running SQL -- `run_sql.py`
 
 ```
-python3 run_sql.py <script.sql> [--db download] [--output out.csv] (--env prod|test | --config PATH)
+python3 run_sql.py <script.sql> [--output out.csv] (--conn NAME [--connections PATH] | --env prod|test [--db download] | --config PATH [--db download])
 ```
 
-- Runs every `;`-separated statement; comments are SQLite's own `--`.
+- Runs every `;`-separated statement on the chosen connection (sqlite, mysql, db2, ... -- see
+  above); comments are SQL's own `--`.
+- An integer column that contains a NULL stays integer (`10`, blank, `30`) instead of becoming
+  `10.0` -- in the console, csv, xlsx and the table view; big unsigned values stay exact. Real
+  / decimal columns are unchanged.
 - A script ending in a SELECT prints the result; `--output` writes it to `.csv`
   (`;` separator, utf-8-sig) or `.xlsx`. A script ending in an action query reports the
   rows affected. `PRAGMA show_result = 'off';` (below) silences both.
@@ -248,22 +329,22 @@ other than `on`/`off` is an error.
 ## Simple UI -- `sql_ui.py`
 
 ```
-python3 sql_ui.py --env test            # then open http://127.0.0.1:8765/
+python3 sql_ui.py [--conn sqlite_test]      # then open http://127.0.0.1:8765/
 ```
 
 A browser front end for `run_sql.py`, stdlib only (no new packages). Pick a script from the
 list on the left; it opens in a **tab** (several scripts can be open at once, click a tab to
 focus it, `×` closes it, `+` opens a new untitled one). The focused tab's text is edited in
 the text box, and the buttons in the column on the right act on it: **Save**, **Save as...**,
-**Run**, plus the **env** and **db** selectors (shared by all tabs). Each tab keeps its own
-unsaved text (marked `*`) and its last output while you switch. An untitled tab must be given
-a name with Save as before it can be saved or run. Scripts are real `*.sql`
-files in the `sql/` subdirectory and its subfolders (`--scripts-dir` to change; shown as a collapsible
-indented tree, create folders yourself -- `Save as` accepts `folder/name.sql` for an existing
-folder), so relative paths for
+**Run**, **Run & table**, plus the **connection** selector (shared by all tabs; Run stays
+disabled until one is chosen). Each tab keeps its own unsaved text (marked `*`) and its last
+output while you switch. An untitled tab must be given a name with Save as before it can be
+saved or run. Scripts are real `*.sql` files in the `sql/` subdirectory and its subfolders
+(`--scripts-dir` to change; shown as a collapsible indented tree, create folders yourself --
+`Save as` accepts `folder/name.sql` for an existing folder), so relative paths for
 `PRAGMA include`, `load_table` and `export` behave exactly as on the command line. Run saves
-first, then runs `run_sql.py <script> --env <env> --db <db>` as a subprocess and shows its
-output and exit code. **Run & table** is a second run button: it runs the same script with a
+first, then runs `run_sql.py <script> --conn <name>` as a subprocess and shows its output and
+exit code. **Run & table** runs the same script with a
 `PRAGMA export` to a temporary csv appended (on a hidden temp copy -- your saved script is
 unchanged) and shows the last result set as a table under the editor (first 1000 rows, with
 a row count). It needs the script to end in a query; otherwise you get the usual
@@ -273,13 +354,33 @@ to a file you choose: Chrome/Edge open the normal "save as" dialog; other browse
 download it. The CSV uses the same format as `PRAGMA export` (`;` separated, UTF-8 with BOM);
 in the Excel file plain numbers (up to 15 digits) become numbers and everything else (e.g. `007`, or text starting with `=`) stays text.
 
-- `--env` / `--db` work as in `run_sql.py`: `--db` defaults to `download`; `--env` has no
-  default -- choose prod or test in the dropdown (Run stays disabled until you do) or
-  pre-select it with `--env`.
+**Connections and login.** The dropdown lists every entry of `connections.json` (`--connections
+PATH`; `--conn NAME` preselects one). The old env and db fields are gone -- those are now the
+`sqlite_prod` / `sqlite_test` connections. For a driver that needs a login, the first run pops
+up a user id / password dialog; the answer is kept **in the server's memory only** (never on
+disk, never on a command line) and not asked again that session. A failed connect shows the
+reason in a new dialog and asks again.
+
+**File commands (right-click in the list).** On a script: **Copy...** (suggests `name_copy.sql`;
+type `folder/name.sql` to copy elsewhere -- copies the version on disk), **Rename...**
+(pre-filled with the full path, so `folder/name.sql` moves it), **Delete** (asks first). On a
+folder: **Rename...** and **Delete** (only an empty folder). Nothing is ever overwritten
+("already exists"), and the commands are refused while a script is running. Open tabs follow a
+rename (unsaved edits stay in the tab); deleting a script whose tab has unsaved edits turns the
+tab into an untitled one holding the text, a clean tab just closes.
+
+**Keyboard.** **Ctrl+S** (Cmd+S) saves the open script instead of the browser's "save page"
+(an untitled tab asks for a name). Sidebar rows can be reached with Tab / clicked; on the
+focused row **F2** renames and **Delete** deletes (after the confirmation). Delete never acts
+inside the editor or an input, so it can't eat your text; F2 also works from the editor and then
+renames the open script.
+
 - `--port` (default 8765), `--timeout` seconds (default 600; the run is killed and reported
-  as `exit -1` / `TIMEOUT`), `--config PATH` (passed through to `run_sql.py`).
+  as `exit -1` / `TIMEOUT`).
 - One run at a time. Binds to 127.0.0.1 only and has no login -- the SQL has full access to
   the database, so never expose the port.
+- Sample scripts to try each driver: `sql/sqlite_test/`, `sql/mysql_test/`, `sql/db2_test/`
+  (pick the matching connection).
 - Spec: `briefs/sql_ui.md`. Browser tests need `python3 -m playwright install chromium`
   (skipped if not installed).
 
@@ -431,8 +532,12 @@ message before showing the result.
 ## Tests
 
 ```
-python3 -m unittest test_run_sql_udf test_run_sql_include test_run_sql_load_table test_run_sql_print test_run_sql_show_result test_run_sql_comment_only test_run_sql_export_sheets test_load_table test_table_loader test_sql_ui -v
+python3 -m pytest                          # everything in tests/ (~4 minutes)
+python3 -m pytest tests/test_sql_ui.py -v   # one file
 ```
+
+All tests live in `tests/` (settings in `pytest.ini`). None of them needs the MySQL / DB2
+servers: the drivers are tested against stand-ins and a dead port.
 
 `test_run_sql_udf.py` covers CSV registration, `num_args`, the `path` column, dict-to-JSON,
 error messages, the `company_identifiers` example (skipped if `~/containers/snippets` is
@@ -457,3 +562,53 @@ the `field_definitions.csv` cache actually being read only once across multiple 
 calls, the delimiter aliases, and the default-row precedence rules (a default applying, a
 table-specific row overriding it outright, a default field absent from one table's csv being
 silently ignored while a table's *own* row naming a missing column still errors).
+
+Added with the connections work: `test_db_drivers.py` (the driver contract, registry, the sqlite
+driver, mysql connect errors), `test_db_db2.py` (the DB2 driver against a stand-in
+`ibm_db_dbi`: connection string, masked errors, result mapping), `test_credentials.py` (env vars,
+prompt, once per session), `test_connections.py` (`connections.json`, legacy flags),
+`test_run_sql_conn.py` (`--conn` end to end), `test_run_sql_int_nulls.py` (no `.0` on integer
+columns with NULLs), `test_config_loader.py` (the `envs/` layout), `test_sql_ui_conn.py` (the
+connection list and the credentials flow in `sql_ui`), `test_sql_ui_files.py` (Copy / Rename /
+Delete endpoints and right-click menu, open-tab behaviour, F2 / Delete). `test_sql_ui.py` also
+covers Ctrl+S.
+
+# more input - using more than one DB driver
+input which needs a plan - read and let's discuss.
+The current run_sql.py contains everything in one file which has been very useful so far. 
+Now it would be usefull to have multiple DB drivers - i.e. run_sql.py assumes sqlite 100 % and no user id passwords required.
+My first thoughts are 
+Isolate the sqlite specifics in own class db_sqlite.py as an own db driver class.
+Implement a connections.json file which contains for each connection contain the "connection specific details" i.e. for sqlite we will have sqlite_prod and sqlite_test pointing to same database in environment prod and test still now password. 
+
+Now let's assume I want to add "oracle" as a database where we need a userid and password. 
+I'm sure we already have a container with Oracle - find it and lets add a user
+"per" with password "password_per". 
+
+So we need a way of me to enter a user id and password when doing a run_sql - and I don't want to enter the user and password more than one in the same session i.e. a prompt entering userid and password (hidden) which is remembered in the session.
+Of course we will later want to implement this in sql_ui.py 
+
+I will on another machine add a real DB2 and Oracle connection - so it needs to be simple for me to make a new driver - they should both be able to share the user id and password functionality.
+
+# next step
+1: looking good remove the db and env from sql_ui - now replaced by connections.
+2: Make a simple hello script I can run when implementing the DB2 on another machine
+
+# minor things 
+## optimizing table
+when an integer is read it is shown in table view with .0 appended (standard) python which is unconvinient when copying pasting - remove the .0 from the output from integers & unsigned integers.
+
+## And obviously a little normal file explorer things
+I the files to the left implement the usual file commands
+Copy 
+Rename
+Delete
+
+## and a challenge
+I find my self (a keyboard guy) often pressing ctrl-s when I want to save the changes to the script but since I'm the browser it will obviously make a save of the current web page. 
+can you intercept it and make it "save the script" instead ? 
+If this change invokes a big, big impact on source code - then we need to discuss first.
+
+
+
+

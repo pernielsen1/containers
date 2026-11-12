@@ -1,7 +1,7 @@
 """Load db_storage_dir from a config.json (creates the directory if it
 doesn't exist yet). No default config.json lives here anymore -- every
 caller resolves a path first, either via config_path_for_env (prod,
-test, or samples -- all shaped db_example/<name>/config.json) or an
+test -- envs/<env>/config.json; samples -- samples/config.json) or an
 explicit path of their own."""
 import os
 import json
@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def config_path_for_env(env):
-    return HERE / env / "config.json"
+    return HERE / "envs" / env / "config.json"
 
 
 def db_storage_dir(config_path):

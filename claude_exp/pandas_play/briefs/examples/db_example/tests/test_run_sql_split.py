@@ -1,7 +1,7 @@
 """Tests for run_sql.split_statements: a ';' only ends a statement when it
 is outside a '--' comment, a /* */ comment, a 'string' and a "quoted name".
 
-Run:  python3 -m unittest test_run_sql_split -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_split.py -v   (from db_example/)
 """
 import json
 import subprocess
@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 sys.path.insert(0, str(HERE))
 from run_sql import split_statements  # noqa: E402
 

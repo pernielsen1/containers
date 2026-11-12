@@ -1,7 +1,7 @@
 """Tests for run_sql_udf.py (UDF registration from a csv) and the
 PRAGMA udf_extra directive in run_sql.py.
 
-Run:  python3 -m unittest test_run_sql_udf -v     (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_udf.py -v   (from db_example/)
 """
 import json
 import sqlite3
@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 SNIPPETS = Path("~/containers/snippets").expanduser()
 CSV_HEADER = "sql_name;module;python_name;num_args;deterministic;path\n"
 

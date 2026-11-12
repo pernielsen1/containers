@@ -8,6 +8,7 @@
   #side { width: 220px; border-right: 1px solid #ccc; overflow: auto; padding: 8px; box-sizing: border-box; }
   #side div { padding: 3px 6px; cursor: pointer; }
   #side div.sel { background: #dde8ff; }
+  #side div:focus { outline: 1px dotted #36c; }
   #main { flex: 1; display: flex; flex-direction: column; padding: 8px; box-sizing: border-box; min-width: 0; }
   #work { flex: 1; display: flex; gap: 8px; min-height: 0; }
   #left { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -33,6 +34,12 @@
   #gridnote { color: #555; flex: 1; }
   #status { margin: 6px 0 2px; color: #555; }
   #output { flex: 1; margin: 0; background: #111; color: #ddd; padding: 8px; overflow: auto; font: 13px monospace; }
+  #ctxmenu { position: fixed; z-index: 20; background: #fff; border: 1px solid #888; border-radius: 4px;
+             box-shadow: 2px 2px 8px rgba(0,0,0,.25); min-width: 130px; padding: 3px 0; }
+  .ctx-item { padding: 4px 14px; cursor: pointer; }
+  .ctx-item:hover { background: #dde8ff; }
+  dialog { border: 1px solid #888; border-radius: 6px; padding: 16px; }
+  dialog label { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
 </style>
 </head>
 <body>
@@ -58,11 +65,21 @@
       <button id="saveas">Save as…</button>
       <button id="run" disabled>Run</button>
       <button id="runtable" disabled title="Run, then show the last result set as a table">Run &amp; table</button>
-      <label>env <select id="env"><option value=""></option><option>prod</option><option>test</option></select></label>
-      <label>db <input id="db"></label>
+      <label>connection <select id="conn"><option value=""></option></select></label>
     </div>
   </div>
 </div>
+<dialog id="creddlg">
+  <form method="dialog" id="credform">
+    <div id="credtitle"></div>
+    <label>user id <input id="creduser" autocomplete="username"></label>
+    <label>password <input id="credpass" type="password" autocomplete="current-password"></label>
+    <menu style="padding:0;display:flex;gap:8px;justify-content:flex-end">
+      <button value="cancel" type="button" id="credcancel">Cancel</button>
+      <button value="ok" id="credok">OK</button>
+    </menu>
+  </form>
+</dialog>
 <script>
 const $ = id => document.getElementById(id);
 // open scripts: {name (null = never saved), label, text, dirty, status, output}
@@ -72,9 +89,29 @@ async function api(method, url, body) {
   const r = await fetch(url, {method, headers: {"Content-Type": "application/json"},
                               body: body ? JSON.stringify(body) : undefined});
   const data = await r.json();
-  if (!r.ok) throw new Error(data.error || r.status);
+  if (!r.ok) { const e = new Error(data.error || r.status); e.data = data; throw e; }
   return data;
 }
+
+// asks for user id / password; the server keeps them in memory for the session
+function askCredentials(conn, note) {
+  return new Promise(resolve => {
+    $("credtitle").textContent = (note ? note + "\n" : "") + "Sign in to " + conn;
+    $("credtitle").style.whiteSpace = "pre-line";
+    $("credpass").value = "";
+    const dlg = $("creddlg");
+    $("credcancel").onclick = () => { dlg.close(); resolve(null); };
+    $("credform").onsubmit = ev => {
+      ev.preventDefault(); dlg.close();
+      resolve({user: $("creduser").value, password: $("credpass").value});
+    };
+    dlg.showModal();
+    $("creduser").focus();
+  });
+}
+
+const connInfo = {};     // name -> {driver, needs_credentials}
+function runnable() { return !!$("conn").value; }
 
 function stash() { if (active) active.text = $("editor").value; }
 
@@ -99,7 +136,7 @@ function refresh() {
   $("editor").disabled = !active;
   $("save").disabled = !active || !active.name || !active.dirty;
   $("saveas").disabled = !active;
-  $("run").disabled = $("runtable").disabled = running || !active || !active.name || !$("env").value;
+  $("run").disabled = $("runtable").disabled = running || !active || !active.name || !runnable();
   document.querySelectorAll("#side div[data-path]").forEach(
     el => el.classList.toggle("sel", !!active && el.dataset.path === active.name));
 }
@@ -192,10 +229,68 @@ function closeTab(t) {
 
 const collapsed = new Set();   // folder paths collapsed in the sidebar
 
+// ---- right-click menu: Copy / Rename / Delete ----
+function closeMenu() { const m = $("ctxmenu"); if (m) m.remove(); }
+document.addEventListener("pointerdown", e => { if (!e.target.closest || !e.target.closest("#ctxmenu")) closeMenu(); }, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
+function showMenu(ev, items) {
+  ev.preventDefault();
+  closeMenu();
+  const m = document.createElement("div");
+  m.id = "ctxmenu";
+  m.style.left = ev.clientX + "px"; m.style.top = ev.clientY + "px";
+  for (const [label, fn] of items) {
+    const it = document.createElement("div");
+    it.className = "ctx-item"; it.textContent = label;
+    it.onclick = () => { closeMenu(); fn(); };
+    m.appendChild(it);
+  }
+  document.body.appendChild(m);
+}
+async function fileCommand(op, body) {
+  try { await api("POST", "/api/" + op, body); return true; }
+  catch (e) { alert(e.message); return false; }
+}
+async function copyScript(path) {
+  let to = prompt("Copy to (name.sql, or folder/name.sql in an existing folder):", path.replace(/\.sql$/, "") + "_copy.sql");
+  if (!to) return;
+  if (!to.endsWith(".sql")) to += ".sql";
+  if (await fileCommand("copy", {name: path, to})) await loadList();
+}
+async function renamePath(path, isDir) {
+  let to = prompt(isDir ? "Rename folder to:" : "Rename to (name.sql, or folder/name.sql to move it):", path);
+  if (!to || to === path) return;
+  if (!isDir && !to.endsWith(".sql")) to += ".sql";
+  if (!(await fileCommand("rename", {name: path, to, dir: isDir}))) return;
+  for (const t of tabs) {          // open tabs follow, unsaved edits stay in them
+    if (!t.name) continue;
+    if (!isDir && t.name === path) t.name = t.label = to;
+    else if (isDir && t.name.startsWith(path + "/")) t.name = t.label = to + t.name.slice(path.length);
+  }
+  if (isDir && collapsed.delete(path)) collapsed.add(to);
+  await loadList();
+}
+async function deletePath(path, isDir) {
+  if (!confirm(`Delete ${isDir ? "folder" : "script"} ${path}?`)) return;
+  if (!(await fileCommand("delete", {name: path, dir: isDir}))) return;
+  const t = !isDir && tabs.find(o => o.name === path);
+  if (t) {
+    if (t.dirty) { t.name = null; t.label = "untitled-" + (++untitledN); }   // keep the text
+    else closeTab(t);
+  }
+  await loadList();
+}
+
 async function loadList() {
   const d = await api("GET", "/api/scripts");
-  if (d.env && !$("env").value) $("env").value = d.env;
-  if (!$("db").value) $("db").value = d.db;
+  const sel = $("conn"), keep = sel.value;
+  sel.length = 1;
+  for (const c of d.connections || []) {
+    connInfo[c.name] = c;
+    sel.add(new Option(c.name + " (" + c.driver + ")", c.name));
+  }
+  sel.value = keep || d.conn || "";
+  const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.item;
   $("side").innerHTML = "";
   // folders (also empty ones) and scripts in path order, indented by depth
   const items = d.dirs.map(p => ({path: p, dir: true})).concat(d.scripts.map(p => ({path: p, dir: false})))
@@ -208,16 +303,25 @@ async function loadList() {
     const el = document.createElement("div");
     el.textContent = (it.dir ? (collapsed.has(it.path) ? "\u25B8 " : "\u25BE ") + "\u{1F4C1} " : "") + parts[parts.length - 1];
     el.style.paddingLeft = (6 + 14 * (parts.length - 1)) + "px";
+    el.tabIndex = 0;                                  // reachable by keyboard: F2 / Delete act on it
+    el.dataset.item = it.path;
+    el.dataset.kind = it.dir ? "dir" : "file";
     if (it.dir) { 
       el.style.color = "#666"; el.style.cursor = "pointer"; el.title = "Collapse/expand";
       el.onclick = () => { collapsed.has(it.path) ? collapsed.delete(it.path) : collapsed.add(it.path); loadList(); };
+      el.oncontextmenu = ev => showMenu(ev, [["Rename…", () => renamePath(it.path, true)],
+                                             ["Delete", () => deletePath(it.path, true)]]);
     }
     else {
       el.dataset.path = it.path;
       el.title = it.path;
       el.onclick = () => openScript(it.path);
+      el.oncontextmenu = ev => showMenu(ev, [["Copy…", () => copyScript(it.path)],
+                                             ["Rename…", () => renamePath(it.path, false)],
+                                             ["Delete", () => deletePath(it.path, false)]]);
     }
     $("side").appendChild(el);
+    if (focused === it.path) el.focus();
   }
   refresh();
 }
@@ -249,8 +353,33 @@ $("editor").onkeydown = e => {
     active.dirty = true; refresh();
   }
 };
-$("env").onchange = refresh;
+$("conn").onchange = refresh;
 $("save").onclick = () => save(active, active.name).catch(e => alert(e.message));
+// Ctrl+S (Cmd+S) saves the script instead of the web page; an untitled tab asks for a name.
+// F2 renames, Delete deletes -- Delete only on a focused sidebar row, never while typing.
+document.addEventListener("keydown", e => {
+  const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (!active) return;
+    if (!active.name) $("saveas").click();
+    else if (active.dirty) $("save").click();
+    return;
+  }
+  if (!plain || (e.key !== "F2" && e.key !== "Delete") || $("creddlg").open) return;
+  const typing = /^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName || "");
+  const row = e.target.closest && e.target.closest("#side [data-item]");
+  let target = row ? {path: row.dataset.item, isDir: row.dataset.kind === "dir"} : null;
+  if (e.key === "F2") {
+    if (!target && active && active.name) target = {path: active.name, isDir: false};
+    if (!target) return;
+    e.preventDefault();
+    renamePath(target.path, target.isDir);
+  } else if (target && !typing) {
+    e.preventDefault();
+    deletePath(target.path, target.isDir);
+  }
+});
 $("saveas").onclick = () => {
   const t = active;
   let name = prompt("Save as (name.sql, or folder/name.sql in an existing folder):", t.name || "new.sql");
@@ -264,8 +393,27 @@ async function doRun(url) {
   const sent = t.text;
   running = true; t.status = "running…"; t.output = ""; t.table = null; showActive();
   try {
-    const d = await api("POST", url,
-      {name: t.name, text: sent, env: $("env").value, db: $("db").value});
+    const conn = $("conn").value;
+    const body = {name: t.name, text: sent, conn};
+    let d;
+    for (;;) {                       // retry once the server has credentials
+      try { d = await api("POST", url, body); }
+      catch (e) {
+        if (!(e.data && e.data.needs_credentials)) throw e;
+        const c = await askCredentials(conn);
+        if (!c) throw new Error("cancelled -- no credentials for " + conn);
+        await api("POST", "/api/credentials", {conn, user: c.user, password: c.password});
+        continue;
+      }
+      if (d.needs_credentials) {     // connect failed: server forgot them -- show why, offer a retry
+        t.output = d.output;
+        const c = await askCredentials(conn, d.output.trim());
+        if (!c) break;
+        await api("POST", "/api/credentials", {conn, user: c.user, password: c.password});
+        continue;
+      }
+      break;
+    }
     t.dirty = false;
     t.output = d.output;
     t.table = d.table || null;

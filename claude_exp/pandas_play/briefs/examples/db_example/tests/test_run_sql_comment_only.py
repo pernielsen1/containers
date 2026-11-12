@@ -3,7 +3,7 @@ comment: it must not touch result_df/last_cursor, so commenting out
 the last real line of a script doesn't turn the run into a "no result
 set (action query)" with nothing shown/exported.
 
-Run:  python3 -m unittest test_run_sql_comment_only -v   (from db_example/)
+Run:  python3 -m pytest tests/test_run_sql_comment_only.py -v   (from db_example/)
 """
 import json
 import subprocess
@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent   # the app folder (db_example/)
 
 
 class CommentOnlyCase(unittest.TestCase):

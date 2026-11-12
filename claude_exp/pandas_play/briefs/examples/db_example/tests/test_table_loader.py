@@ -2,7 +2,7 @@
 lets PRAGMA load_table -- and any other caller with an open connection
 -- reuse the same load logic as the CLI without re-resolving db/env).
 
-Run:  python3 -m unittest test_table_loader -v   (from db_example/)
+Run:  python3 -m pytest tests/test_table_loader.py -v   (from db_example/)
 """
 import sqlite3
 import tempfile
