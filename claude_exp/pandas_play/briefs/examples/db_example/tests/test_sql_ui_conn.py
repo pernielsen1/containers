@@ -107,6 +107,10 @@ class TestSampleFolders(unittest.TestCase):
         for d in ("sqlite_test", "mysql_test", "db2_test"):
             self.assertIn(d, dirs)
             self.assertTrue([f for f in files if f.startswith(d + "/")], d)
+        for f in ("mysql_test/04_load_local.sql", "mysql_test/05_load_local_default_prod.sql",
+                  "sqlite_test/04_query_downloaded_copy.sql", "db2_test/02_load_local.sql",
+                  "mysql_test/06_one_record_to_prod.sql", "sqlite_test/05_query_one_record_from_prod.sql"):
+            self.assertIn(f, files)
 
 
 if __name__ == "__main__":

@@ -68,6 +68,14 @@ defines a variable; every later PRAGMA directive (including ones from
 included scripts) has ${out_dir} replaced by its value before it runs,
 e.g. PRAGMA export = '${out_dir}/out.csv'. An unset environment
 variable or an undefined ${name} is an error, not an empty string.
+An eighth directive
+    PRAGMA load_local = 'table';                  -- into the sqlite_prod connection
+    PRAGMA load_local = 'table --conn sqlite_test';
+copies the latest result set -- from ANY connection (mysql, db2, sqlite...) -- into a
+table in a local sqlite database: the table is replaced each time, every column is TEXT
+unless (table, field) is typed in field_definitions.csv (same rules as load_table), NULL
+stays NULL, and it is all-or-nothing. The target must be a sqlite connection other than the
+source database; duplicate column names in the result are an error (alias them).
 --output works the same way from the
 command line for the final result set. --env is the normal way to
 pick prod/test; --config overrides it with an explicit config.json
@@ -82,7 +90,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from connections import DEFAULT_CONNECTIONS, legacy_connection, load_connection
+from connections import DEFAULT_CONNECTIONS, DEFAULT_LOCAL_CONNECTION, legacy_connection, load_connection
 from credentials import SessionCredentials
 from db_drivers import DbConnectionError, get_driver
 from db_drivers.base import EXIT_CONNECT_FAILED
@@ -95,6 +103,7 @@ INCLUDE_PRAGMA_RE = re.compile(r"^PRAGMA\s+include\s*=\s*'([^']+)'$", re.IGNOREC
 LOAD_TABLE_PRAGMA_RE = re.compile(r"^PRAGMA\s+load_table\s*=\s*'([^']+)'$", re.IGNORECASE)
 PRINT_PRAGMA_RE = re.compile(r"^PRAGMA\s+print\s*=\s*'([^']+)'$", re.IGNORECASE)
 SHOW_RESULT_PRAGMA_RE = re.compile(r"^PRAGMA\s+show_result\s*=\s*'([^']+)'$", re.IGNORECASE)
+LOAD_LOCAL_PRAGMA_RE = re.compile(r"^PRAGMA\s+load_local\s*=\s*'([^']+)'$", re.IGNORECASE)
 SCRIPT_VAR_PRAGMA_RE = re.compile(r"^PRAGMA\s+script_var\s*=\s*'([^']+)'$", re.IGNORECASE)
 VAR_REF_RE = re.compile(r"\$\{(\w+)\}")
 
@@ -139,6 +148,35 @@ def frame_from_result(columns, rows):
         if non_null and len(non_null) < len(values) and all(type(v) is int for v in non_null):
             df.isetitem(i, pd.Series(values, dtype=object))
     return df
+
+
+def build_load_local_parser():
+    parser = argparse.ArgumentParser(prog="PRAGMA load_local", add_help=False)
+    parser.add_argument("table")
+    parser.add_argument("--conn", default=DEFAULT_LOCAL_CONNECTION,
+                        help="sqlite connection to load into (default %(default)s)")
+    return parser
+
+
+def open_local_target(conn_name, connections_path, source_driver):
+    """The sqlite connection PRAGMA load_local writes into, opened and ready."""
+    cfg = load_connection(conn_name, connections_path)
+    try:
+        cls = get_driver(cfg["driver"])
+    except ValueError as e:
+        raise SystemExit(str(e))
+    if not cls.supports_load_table:
+        raise SystemExit(f"PRAGMA load_local: '{conn_name}' ({cfg['driver']}) must be a sqlite connection -- "
+                         "the local copy always lives in sqlite")
+    target = cls(cfg)
+    if getattr(source_driver, "db_path", None) and source_driver.db_path() == target.db_path():
+        raise SystemExit(f"PRAGMA load_local: '{conn_name}' is the same database as the source -- "
+                         "use CREATE TABLE ... AS SELECT inside it instead")
+    try:
+        target.connect()
+    except DbConnectionError as e:
+        raise SystemExit(f"PRAGMA load_local: {e}")
+    return target
 
 
 def directive_text(stmt):
@@ -344,6 +382,20 @@ def main():
                 raise SystemExit(f"PRAGMA export: no result set to export -- {stmt}")
             export_args = build_export_pragma_parser().parse_args(shlex.split(export_match.group(1)))
             write_result(result_df, export_args.path, sheet=export_args.sheet, xlsx_sheets=xlsx_sheets)
+            continue
+        load_local_match = LOAD_LOCAL_PRAGMA_RE.match(directive_text(stmt))
+        if load_local_match:
+            # like export: reads the latest result set, doesn't change it
+            if last_result is None or last_result.columns is None:
+                raise SystemExit(f"PRAGMA load_local: no result set to load -- {stmt}")
+            local_args = build_load_local_parser().parse_args(shlex.split(load_local_match.group(1)))
+            target = open_local_target(local_args.conn, args.connections, driver)
+            try:
+                n_rows = table_loader.load_result(target.raw_connection, last_result.columns,
+                                                  last_result.rows, local_args.table)
+            finally:
+                target.close()
+            print(f"loaded {n_rows} rows -> {local_args.conn}:{local_args.table}")
             continue
         load_table_match = LOAD_TABLE_PRAGMA_RE.match(directive_text(stmt))
         if load_table_match:

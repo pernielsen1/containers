@@ -57,7 +57,10 @@ PRAGMA load_table in that script, so field_definitions.csv is read
 once and cached rather than re-read on every load.
 """
 import argparse
+import datetime
+import decimal
 import logging
+import re
 import shlex
 import sqlite3
 import time
@@ -116,6 +119,75 @@ SQL_TYPES = {
     "datetime": "TEXT",
     "timestamp": "TEXT",
     "str": "TEXT",
+}
+
+
+SAFE_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _text_value(v, col):
+    """Unlisted column: TEXT, the value in its text form ('99.50' stays exact,
+    a timestamp is ISO, bytes are hex). NULL stays NULL."""
+    if v is None:
+        return None
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return bytes(v).hex()
+    return str(v)
+
+
+def _blank_to_none(v):
+    return None if v is None or (isinstance(v, str) and not v.strip()) else v
+
+
+def _int_value(v, col):
+    v = _blank_to_none(v)
+    if v is None:
+        return None
+    try:
+        d = decimal.Decimal(str(v).strip())
+        if d != d.to_integral_value():
+            raise ValueError
+        return int(d)
+    except (ValueError, ArithmeticError):
+        raise SystemExit(f"load_local: column '{col}': {v!r} is not an int (typed in field_definitions.csv)")
+
+
+def _float_value(v, col):
+    v = _blank_to_none(v)
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except (ValueError, TypeError):
+        raise SystemExit(f"load_local: column '{col}': {v!r} is not a float (typed in field_definitions.csv)")
+
+
+def _date_value(fmt):
+    def convert(v, col):
+        v = _blank_to_none(v)
+        if v is None:
+            return None
+        # native date/datetime first: pandas can't hold e.g. 9999-12-31
+        if isinstance(v, (datetime.datetime, datetime.date)):
+            return v.strftime(fmt)
+        try:
+            try:
+                return datetime.datetime.fromisoformat(str(v).strip()).strftime(fmt)
+            except ValueError:
+                return pd.to_datetime(str(v).strip(), errors="raise").strftime(fmt)
+        except (ValueError, TypeError):
+            raise SystemExit(f"load_local: column '{col}': {v!r} is not a date (typed in field_definitions.csv)")
+    return convert
+
+
+RESULT_CONVERTERS = {
+    "float": _float_value,
+    "int": _int_value,
+    "integer": _int_value,
+    "date": _date_value("%Y-%m-%d"),
+    "datetime": _date_value("%Y-%m-%d %H:%M:%S"),
+    "timestamp": _date_value("%Y-%m-%d %H:%M:%S"),
+    "str": _text_value,
 }
 
 
@@ -270,6 +342,67 @@ class TableLoader:
         column_renames = {field: name for field, (_, name) in by_field.items() if name}
         return field_types, column_renames, explicit_fields
 
+    def _defs_for_columns(self, table, columns):
+        """(field_types, column_renames) for `table` as it applies to these
+        columns: a DEFAULT row's field missing from the data is dropped
+        quietly (the default doesn't have to apply everywhere); a field THIS
+        table named itself that is missing is a real config error (likely a
+        typo) and raises."""
+        field_types, column_renames, explicit_fields = self._field_defs_for(table)
+        defaulted_missing = (set(field_types) | set(column_renames)) - set(columns) - explicit_fields
+        for field in defaulted_missing:
+            field_types.pop(field, None)
+            column_renames.pop(field, None)
+
+        unknown_fields = (set(field_types) | set(column_renames)) - set(columns)
+        if unknown_fields:
+            raise SystemExit(
+                f"{self.field_definitions_path.name} references unknown column(s) {unknown_fields} for table {table}"
+            )
+        return field_types, column_renames
+
+    def load_result(self, conn, columns, rows, table):
+        """Replace `table` with a result set (`columns`, `rows` of native
+        python values -- PRAGMA load_local): dropped, recreated, filled.
+        Typed like load(): every column is TEXT unless field_definitions.csv
+        lists (table, field); sql_column_name renames apply; NULL stays NULL.
+        Every value is converted BEFORE the database is touched and the
+        replace runs in one transaction, so a failure leaves the old table as
+        it was. Commits; returns the number of rows."""
+        if not SAFE_TABLE_RE.match(table or ""):
+            raise SystemExit(f"load_local: bad table name {table!r} (letters, digits and _ only)")
+        columns = list(columns)
+        lowered = [c.lower() for c in columns]
+        dupes = sorted({c for c, low in zip(columns, lowered) if lowered.count(low) > 1})
+        if dupes:
+            raise SystemExit(f"load_local: duplicate column name(s) in the result: {dupes} -- alias them in the SELECT")
+
+        field_types, column_renames = self._defs_for_columns(table, columns)
+        sql_names = [column_renames.get(c, c) for c in columns]
+        lowered = [n.lower() for n in sql_names]
+        dupes = sorted({n for n, low in zip(sql_names, lowered) if lowered.count(low) > 1})
+        if dupes:
+            raise SystemExit(f"load_local: duplicate column name(s) after sql_column_name renames: {dupes}")
+
+        converters = [RESULT_CONVERTERS.get(field_types.get(c), _text_value) for c in columns]
+        params = [tuple(conv(v, c) for conv, c, v in zip(converters, columns, row)) for row in rows]
+
+        cols_sql = ", ".join(
+            '"{}" {}'.format(name.replace('"', '""'), SQL_TYPES.get(field_types.get(c), "TEXT"))
+            for c, name in zip(columns, sql_names)
+        )
+        insert_sql = f'INSERT INTO "{table}" VALUES ({", ".join("?" for _ in columns)})'
+        conn.execute("BEGIN")
+        try:
+            conn.execute(f'DROP TABLE IF EXISTS "{table}"')
+            conn.execute(f'CREATE TABLE "{table}" ({cols_sql})')
+            conn.executemany(insert_sql, params)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return len(params)
+
     def load(self, conn, infile, table, sheet=None, encoding=None, delimiter=None, decimal=None):
         """Drop `table` if it exists, create it, load infile into it.
         Returns the number of rows loaded. Does not commit or close conn
@@ -298,23 +431,8 @@ class TableLoader:
 
         logger.info("loading %s -> table=%s", infile_path, table)
 
-        field_types, column_renames, explicit_fields = self._field_defs_for(table)
         columns, chunks = read_chunks_and_columns(infile_path, suffix, sheet, enc, delim)
-
-        # a DEFAULT row's field simply not being in this csv is normal
-        # (the default doesn't have to apply everywhere) -- drop it
-        # quietly. A field THIS table named itself missing is a real
-        # config error (likely a typo) and still raises, below.
-        defaulted_missing = (set(field_types) | set(column_renames)) - set(columns) - explicit_fields
-        for field in defaulted_missing:
-            field_types.pop(field, None)
-            column_renames.pop(field, None)
-
-        unknown_fields = (set(field_types) | set(column_renames)) - set(columns)
-        if unknown_fields:
-            raise SystemExit(
-                f"{self.field_definitions_path.name} references unknown column(s) {unknown_fields} for table {table}"
-            )
+        field_types, column_renames = self._defs_for_columns(table, columns)
 
         conn.execute(f'DROP TABLE IF EXISTS "{table}"')
         conn.execute(build_create_table_sql(table, columns, field_types, column_renames))

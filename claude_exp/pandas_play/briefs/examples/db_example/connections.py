@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 DEFAULT_CONNECTIONS = Path(__file__).resolve().parent / "connections.json"
+DEFAULT_LOCAL_CONNECTION = "sqlite_prod"   # where PRAGMA load_local puts its copy unless --conn says otherwise
 
 
 def load_connection(name, path=DEFAULT_CONNECTIONS):

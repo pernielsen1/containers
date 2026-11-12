@@ -198,6 +198,7 @@ python3 run_sql.py <script.sql> [--output out.csv] (--conn NAME [--connections P
 | `PRAGMA udf_extra = 'x.csv';` | register the UDFs listed in `x.csv` for this script only |
 | `PRAGMA include = 'other.sql';` | splice that script's statements in at this point |
 | `PRAGMA load_table = 'infile table ...';` | load a csv/xlsx into a table, right here |
+| `PRAGMA load_local = 'table [--conn NAME]';` | copy the latest result set -- from any connection -- into a table in a local sqlite database (default `sqlite_prod`), replacing it |
 | `PRAGMA print = 'message';` | print `message` to the console, right here |
 | `PRAGMA show_result = 'off';` | don't show the last result set at the end (top-level script only) |
 | `PRAGMA script_var = 'name=value';` / `'name=$ENVVAR';` | define a variable; later use `${name}` in PRAGMA directives only (`export` path, `print`, `load_table`...) -- never expanded in plain SQL. `$ENVVAR` takes the environment variable's value, e.g. `'out=$HOME'` then `PRAGMA export = '${out}/res.csv';`. A value may itself use earlier variables: `'outfile=${out}/res.csv'` |
@@ -277,6 +278,40 @@ Runnable version: `samples/load_table_pragma_example.sql`.
   PRAGMA: the names are easier to read than a bare `;` in a PRAGMA value (a `;` inside the quoted
   value no longer splits the statement). See `DELIMITER_ALIASES` in `load_table.py`.
 
+### Copying a result into the local database: `PRAGMA load_local`
+
+The usual "download" pattern: query a non-sqlite source (mysql, db2, ...), keep a local sqlite copy.
+
+```sql
+SELECT id, name, amount FROM customers WHERE country = 'DK';   -- on mysql_local, db2_local ...
+PRAGMA load_local = 'dk_customers';                      -- into sqlite_prod (the default)
+PRAGMA load_local = 'dk_customers --conn sqlite_test';   -- into another sqlite connection
+```
+
+- It copies the **latest result set**, like `PRAGMA export` -- no result set (or an action query
+  after the SELECT) is an error. Prints `loaded N rows -> sqlite_prod:dk_customers`.
+- The local table is **always replaced** (dropped, recreated, filled) -- it is a throwaway copy,
+  never a place to keep edits. The replace is one transaction and every value is converted
+  first, so a failed load leaves the previous copy untouched.
+- **Typing is the `load_table` rule:** every column is `TEXT` (values in their text form: a
+  `DECIMAL` `99.50` stays exactly `'99.50'`, a timestamp is `2026-11-12 14:03:00`) unless
+  `field_definitions.csv` lists `(table, field)`; then `int`, `float`, `date`, `datetime`
+  apply, and `sql_column_name` renames. A listed numeric/date column holding a blank string
+  gets NULL; a value that can't be converted is an error naming the column. NULL always stays
+  NULL, and dates like `9999-12-31` survive. As for `load_table`, a table's own row naming a
+  column that isn't in the result is an error. **Field names are matched exactly as the source
+  returns them** -- DB2 returns UPPERCASE names, so type them in upper case there.
+- The target must be a **sqlite** connection and not the source's own database (use
+  `CREATE TABLE ... AS SELECT` for that). Duplicate column names in the result (`SELECT a, a`)
+  are an error -- alias them. The table name is letters, digits and `_` only.
+- Works from every driver (the source can also be sqlite, e.g. prod -> test) and from
+  `sql_ui`; the login dialog only concerns the source connection.
+- Try it: `sql/mysql_test/04_load_local.sql` (typed demo into `sqlite_test`, then
+  `sql/sqlite_test/04_query_downloaded_copy.sql` shows the copy and its column types),
+  `06_one_record_to_prod.sql` (one record into `sqlite_prod`, then
+  `sql/sqlite_test/05_query_one_record_from_prod.sql` on `sqlite_prod`),
+  `05_load_local_default_prod.sql`, and `sql/db2_test/02_load_local.sql` for DB2.
+
 ### A console message: `PRAGMA print`
 
 ```sql
@@ -349,6 +384,13 @@ exit code. **Run & table** runs the same script with a
 unchanged) and shows the last result set as a table under the editor (first 1000 rows, with
 a row count). It needs the script to end in a query; otherwise you get the usual
 "no result set" error. Plain **Run** is unchanged -- use `PRAGMA export` for real files.
+**Run selected & table** runs only the text you have selected in the script (enabled while
+some non-blank text is selected and a connection is chosen): a hidden temporary script next
+to the real one gets the selection plus the same temporary `PRAGMA export`, so the last result
+set shows as the table. Your script is **never** written by it -- not even with unsaved edits
+in the tab, which stay unsaved -- and it also works in an untitled tab. Select whole statements
+(a selection that omits e.g. a `USE db;` runs without it); relative `PRAGMA include` paths
+resolve next to the script as usual. The selection is kept after the run, so tweak and run again.
 Above the table, **Export CSV...** / **Export Excel...** save the rows shown (so at most 1000)
 to a file you choose: Chrome/Edge open the normal "save as" dialog; other browsers just
 download it. The CSV uses the same format as `PRAGMA export` (`;` separated, UTF-8 with BOM);
@@ -380,7 +422,7 @@ renames the open script.
 - One run at a time. Binds to 127.0.0.1 only and has no login -- the SQL has full access to
   the database, so never expose the port.
 - Sample scripts to try each driver: `sql/sqlite_test/`, `sql/mysql_test/`, `sql/db2_test/`
-  (pick the matching connection).
+  (pick the matching connection; the `load_local` examples say which connection each step uses).
 - Spec: `briefs/sql_ui.md`. Browser tests need `python3 -m playwright install chromium`
   (skipped if not installed).
 
@@ -568,8 +610,8 @@ driver, mysql connect errors), `test_db_db2.py` (the DB2 driver against a stand-
 `ibm_db_dbi`: connection string, masked errors, result mapping), `test_credentials.py` (env vars,
 prompt, once per session), `test_connections.py` (`connections.json`, legacy flags),
 `test_run_sql_conn.py` (`--conn` end to end), `test_run_sql_int_nulls.py` (no `.0` on integer
-columns with NULLs), `test_config_loader.py` (the `envs/` layout), `test_sql_ui_conn.py` (the
-connection list and the credentials flow in `sql_ui`), `test_sql_ui_files.py` (Copy / Rename /
+columns with NULLs), `test_load_local.py` (`PRAGMA load_local`: the typing rules, NULLs, replace and all-or-nothing, name/duplicate/target errors, end to end sqlite to sqlite), `test_config_loader.py` (the `envs/` layout), `test_sql_ui_conn.py` (the
+connection list and the credentials flow in `sql_ui`), `test_sql_ui_selection.py` (Run selected & table: the endpoint, that the script is never written, the button and the selection in the browser), `test_sql_ui_files.py` (Copy / Rename /
 Delete endpoints and right-click menu, open-tab behaviour, F2 / Delete). `test_sql_ui.py` also
 covers Ctrl+S.
 
@@ -609,6 +651,12 @@ I find my self (a keyboard guy) often pressing ctrl-s when I want to save the ch
 can you intercept it and make it "save the script" instead ? 
 If this change invokes a big, big impact on source code - then we need to discuss first.
 
+# realize a usual pattern load_local pragma
+Downloading from one connection to the local (sqlite) database
+so what we need is the load_local pragma
+meaning I have a result sheet from non sqlite (like mysql, oracle, db2) as result of latest result sheet.
+the load_local will read this and store it in the sqlite local db - default here is the prod connection but shoud be a parameter possible to pass to the load_local pragma - make examples for me to test
+  
 
 
-
+  

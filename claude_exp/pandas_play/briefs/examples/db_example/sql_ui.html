@@ -65,6 +65,7 @@
       <button id="saveas">Save as…</button>
       <button id="run" disabled>Run</button>
       <button id="runtable" disabled title="Run, then show the last result set as a table">Run &amp; table</button>
+      <button id="runsel" disabled title="Select text in the script first: runs only the selection (as a temporary script -- your script is not saved or changed) and shows the last result set as a table">Run selected &amp; table</button>
       <label>connection <select id="conn"><option value=""></option></select></label>
     </div>
   </div>
@@ -113,6 +114,15 @@ function askCredentials(conn, note) {
 const connInfo = {};     // name -> {driver, needs_credentials}
 function runnable() { return !!$("conn").value; }
 
+// "Run selected & table" is enabled only while some non-blank text is selected in the editor
+function hasSelection() {
+  const e = $("editor");
+  return !e.disabled && e.value.slice(e.selectionStart, e.selectionEnd).trim() !== "";
+}
+function syncSelButton() {
+  $("runsel").disabled = running || !active || !runnable() || !hasSelection();
+}
+
 function stash() { if (active) active.text = $("editor").value; }
 
 function refresh() {
@@ -137,6 +147,7 @@ function refresh() {
   $("save").disabled = !active || !active.name || !active.dirty;
   $("saveas").disabled = !active;
   $("run").disabled = $("runtable").disabled = running || !active || !active.name || !runnable();
+  syncSelButton();
   document.querySelectorAll("#side div[data-path]").forEach(
     el => el.classList.toggle("sel", !!active && el.dataset.path === active.name));
 }
@@ -387,10 +398,12 @@ $("saveas").onclick = () => {
   if (!name.endsWith(".sql")) name += ".sql";
   save(t, name).catch(e => alert(e.message));
 };
-async function doRun(url) {
+async function doRun(url, selectionOnly = false) {
   const t = active;
   stash();
-  const sent = t.text;
+  const ed = $("editor");
+  const selStart = ed.selectionStart, selEnd = ed.selectionEnd;
+  const sent = selectionOnly ? ed.value.slice(selStart, selEnd) : t.text;
   running = true; t.status = "running…"; t.output = ""; t.table = null; showActive();
   try {
     const conn = $("conn").value;
@@ -414,21 +427,28 @@ async function doRun(url) {
       }
       break;
     }
-    t.dirty = false;
+    if (!selectionOnly) t.dirty = false;      // a selection run saves nothing
     t.output = d.output;
     t.table = d.table || null;
-    t.status = `exit ${d.exit} (${d.seconds}s)`;
+    t.status = `exit ${d.exit} (${d.seconds}s)` + (selectionOnly ? " -- selection" : "");
   } catch (e) {
     t.status = "error";
     t.output = e.message;
   }
   running = false;
   if (t === active) stash();              // keep anything typed while the run was going
-  t.dirty = t.dirty || t.text !== sent;
+  if (!selectionOnly) t.dirty = t.dirty || t.text !== sent;
   if (t === active) showActive(); else refresh();
+  if (selectionOnly && t === active && ed.value.length >= selEnd) {
+    ed.setSelectionRange(selStart, selEnd);   // showActive reset the text: put the selection back
+    syncSelButton();
+  }
 }
 $("run").onclick = () => doRun("/api/run");
 $("runtable").onclick = () => doRun("/api/run_table");
+$("runsel").onclick = () => doRun("/api/run_selection_table", true);
+for (const ev of ["select", "keyup", "mouseup", "input", "focus"]) $("editor").addEventListener(ev, syncSelButton);
+document.addEventListener("selectionchange", syncSelButton);
 loadList().then(showActive);
 </script>
 </body>

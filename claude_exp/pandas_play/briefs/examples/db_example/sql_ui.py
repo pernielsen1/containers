@@ -146,6 +146,18 @@ def list_scripts(scripts_dir):
     return files, dirs
 
 
+def require_conn(server, body):
+    """The connection a run asked for; 400 if missing/unknown, 401 if its driver
+    needs a user id / password the server doesn't have yet."""
+    conn = body.get("conn")
+    if not conn:
+        raise BadRequest("pick a connection")
+    if conn_needs_credentials(server, conn) and conn not in server.credentials:
+        raise BadRequest(f"user id and password needed for {conn}", 401,
+                         {"needs_credentials": True, "conn": conn})
+    return conn
+
+
 def run_script(server, path, conn):
     cmd = [sys.executable, str(HERE / "run_sql.py"), str(path), "--conn", conn,
            "--connections", str(server.connections)]
@@ -362,17 +374,31 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif path == "/api/run_selection_table":
+            # the selected text of a script, run as a hidden temporary script (see
+            # run_script_table) -- the real script is NEVER written, saved or not,
+            # and name need not exist (an untitled tab sends none).
+            body = self.read_body()
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise BadRequest("nothing selected")
+            name = body.get("name")
+            target = script_path(srv.scripts_dir, name) if name else srv.scripts_dir.resolve() / "scratch.sql"
+            if not target.parent.is_dir():
+                raise BadRequest(f"folder does not exist: {name!r}")
+            conn = require_conn(srv, body)
+            if not srv.run_lock.acquire(blocking=False):
+                raise BadRequest("a run is already in progress", 409)
+            try:
+                self.send_json(200, run_script_table(srv, target, text, conn))
+            finally:
+                srv.run_lock.release()
         elif path in ("/api/run", "/api/run_table"):
             body = self.read_body()
             target = script_path(srv.scripts_dir, body.get("name"))
             if not target.parent.is_dir():
                 raise BadRequest(f"folder does not exist: {body.get('name')!r}")
-            conn = body.get("conn")
-            if not conn:
-                raise BadRequest("pick a connection")
-            if conn_needs_credentials(srv, conn) and conn not in srv.credentials:
-                raise BadRequest(f"user id and password needed for {conn}", 401,
-                                 {"needs_credentials": True, "conn": conn})
+            conn = require_conn(srv, body)
             if not srv.run_lock.acquire(blocking=False):
                 raise BadRequest("a run is already in progress", 409)
             try:
