@@ -42,12 +42,12 @@ Binds to 127.0.0.1 only. Prints the URL on start. Ctrl+C stops it.
 - Centre: tab bar of open scripts (one tab per script, `×` closes, `+` opens a new untitled
   tab), the `<textarea>` editor below it (monospace, Tab inserts spaces, no highlighting),
   then the status line and output pane. The focused tab is the one shown and acted on.
-- Right: own column of vertical controls: `Save`, `Save as…` (prompt for name), `Run`, `Run & table`,
-  `--env` dropdown (prod/test), `--db` text box. Save/Save as/Run act on the focused tab;
+- Right: own column of vertical controls: `Save`, `Save as…` (prompt for name), `Run & table`, `Run selected & table`,
+  `--env` dropdown (prod/test), `--db` text box. Save/Save as/Run & table act on the focused tab;
   env and db are global (shared by all tabs).
-- `Run & table`: like `Run`, but the last result set is also shown as a grid (sticky header,
+- `Run & table`: runs the script; the last result set is also shown as a grid (sticky header,
   first 1000 rows, note `N rows` / `first 1000 of N rows`) between the editor and the output
-  pane. The grid is per tab; a plain `Run`, or a failed run, clears it. See "Run & table" below.
+  pane. The grid is per tab; a failed run clears it. (The plain `Run` button was removed from the UI; `/api/run` remains.) See "Run & table" below.
   A bar above the grid holds the row note and `Export CSV…` / `Export Excel…` (see "Exporting the table").
 - Output pane — captured stdout + stderr, and a status line `exit 0 (1.2s)` / `exit 1 (...)`;
   kept per tab, so switching tabs shows that script's last result.
@@ -136,7 +136,7 @@ Syntax highlighting, result grid, restoring open tabs after a page reload, delet
 16. Playwright: closing a tab (confirm when dirty — dismiss keeps, accept discards); untitled tab
     has Save and Run disabled.
 17. `/api/run_table`: table columns/rows returned; works with and without trailing `;` / trailing comment; row cap and `truncated`; no result set or SQL error → non-zero exit, no `table`; real script saved without the export line, no temp files left, relative include works in a subfolder; bad env/name → 400.
-18. Playwright: Run & table disabled until env chosen; grid shows header + cells; grid is per tab; plain Run clears it.
+18. Playwright: Run & table disabled until env chosen; grid shows header + cells; grid is per tab.
 19. `/api/export_xlsx`: header + rows, numbers converted, `007` stays text; `=...` text, text with a comma, control chars and >15-digit numbers are safe (no `<f>` in the sheet xml); bad payload → 400; `core.xml` dates match `YYYY-MM-DDThh:mm:ssZ`.
 20. Playwright: export via download fallback (csv content/BOM/quoting, xlsx content); via a stubbed
     `showSaveFilePicker` (suggested name, content written); picker cancel shows no alert.

@@ -63,7 +63,6 @@
     <div id="actions">
       <button id="save" disabled>Save</button>
       <button id="saveas">Save as…</button>
-      <button id="run" disabled>Run</button>
       <button id="runtable" disabled title="Run, then show the last result set as a table">Run &amp; table</button>
       <button id="runsel" disabled title="Select text in the script first: runs only the selection (as a temporary script -- your script is not saved or changed) and shows the last result set as a table">Run selected &amp; table</button>
       <label>connection <select id="conn"><option value=""></option></select></label>
@@ -146,7 +145,7 @@ function refresh() {
   $("editor").disabled = !active;
   $("save").disabled = !active || !active.name || !active.dirty;
   $("saveas").disabled = !active;
-  $("run").disabled = $("runtable").disabled = running || !active || !active.name || !runnable();
+  $("runtable").disabled = running || !active || !active.name || !runnable();
   syncSelButton();
   document.querySelectorAll("#side div[data-path]").forEach(
     el => el.classList.toggle("sel", !!active && el.dataset.path === active.name));
@@ -444,7 +443,6 @@ async function doRun(url, selectionOnly = false) {
     syncSelButton();
   }
 }
-$("run").onclick = () => doRun("/api/run");
 $("runtable").onclick = () => doRun("/api/run_table");
 $("runsel").onclick = () => doRun("/api/run_selection_table", true);
 for (const ev of ["select", "keyup", "mouseup", "input", "focus"]) $("editor").addEventListener(ev, syncSelButton);
