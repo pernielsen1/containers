@@ -7,6 +7,10 @@
 > `connections`). Added: `/api/credentials` (user id / password kept in server memory),
 > `/api/copy`, `/api/rename`, `/api/delete` with a right-click menu, Ctrl+S / F2 / Delete,
 > `/api/run_selection_table` ("Run selected & table", never writes the script).
+> `--config-dir DIR` (connections.json + udf_definitions.csv + field_definitions.csv all read
+> from DIR, all required, no fallback; checked at startup, passed on to every run_sql.py run;
+> `--connections` still overrides connections.json alone). "Run & table" also surfaces
+> `PRAGMA fail_if_rows` (see "Run & table").
 > Everything else below still holds. Current behaviour and the API:
 > `examples/db_example/db_example.md` ("Connections and drivers", "Browser UI").
 
@@ -94,6 +98,12 @@ Binds to 127.0.0.1 only. Prints the URL on start. Ctrl+C stops it.
 - A script with no result set (or any error) gives a normal non-zero exit, the message in the
   output pane and no table. A script's own `PRAGMA export` lines still run as written.
 - Rows beyond `MAX_ROWS` (1000) are counted but not sent.
+- **`PRAGMA fail_if_rows`:** the server sets `RUN_SQL_EJECT_CSV=<tmpdir>/eject.csv` for the run.
+  If the script's `fail_if_rows` finds rows, run_sql.py stops (exit 4, nothing committed), writes
+  the offending rows there, and the response is the normal one with `exit: 4`, the message and
+  rows in `output`, `table` = those rows and `"warning": "PRAGMA fail_if_rows: script stopped,
+  rows found (rolled back)"`. The page shows the warning (prefixed `⚠`) in the status line. Plain
+  `Run` has no eject file: the rows appear in the output text only.
 
 ## Exporting the table
 - Exports exactly the rows shown (so at most `MAX_ROWS`), not the full result.
@@ -136,6 +146,7 @@ Syntax highlighting, result grid, restoring open tabs after a page reload, delet
 16. Playwright: closing a tab (confirm when dirty — dismiss keeps, accept discards); untitled tab
     has Save and Run disabled.
 17. `/api/run_table`: table columns/rows returned; works with and without trailing `;` / trailing comment; row cap and `truncated`; no result set or SQL error → non-zero exit, no `table`; real script saved without the export line, no temp files left, relative include works in a subfolder; bad env/name → 400.
+17b. `fail_if_rows` via `/api/run_table`: rows found → `exit` 4, `table` = offending rows, `warning` set; empty result → exit 0 and the normal table. (Not yet automated.)
 18. Playwright: Run & table disabled until env chosen; grid shows header + cells; grid is per tab.
 19. `/api/export_xlsx`: header + rows, numbers converted, `007` stays text; `=...` text, text with a comma, control chars and >15-digit numbers are safe (no `<f>` in the sheet xml); bad payload → 400; `core.xml` dates match `YYYY-MM-DDThh:mm:ssZ`.
 20. Playwright: export via download fallback (csv content/BOM/quoting, xlsx content); via a stubbed
