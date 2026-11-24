@@ -144,7 +144,7 @@ Syntax highlighting, result grid, restoring open tabs after a page reload, delet
 15. Playwright: two scripts open as two tabs; re-clicking one focuses rather than duplicates;
     each tab keeps its unsaved text and its own output across switches (nothing written to disk).
 16. Playwright: closing a tab (confirm when dirty — dismiss keeps, accept discards); untitled tab
-    has Save and Run disabled.
+    has Save and Run & table disabled.
 17. `/api/run_table`: table columns/rows returned; works with and without trailing `;` / trailing comment; row cap and `truncated`; no result set or SQL error → non-zero exit, no `table`; real script saved without the export line, no temp files left, relative include works in a subfolder; bad env/name → 400.
 17b. `fail_if_rows` via `/api/run_table`: rows found → `exit` 4, `table` = offending rows, `warning` set; empty result → exit 0 and the normal table. Also: plain `/api/run` gives exit 4 and no table; config-dir tests in `test_run_sql_config_dir.py`, fail_if_rows CLI tests in `test_run_sql_fail_if_rows.py`.
 18. Playwright: Run & table disabled until env chosen; grid shows header + cells; grid is per tab.

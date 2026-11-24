@@ -343,14 +343,14 @@ class TestBrowser(UiCase):
         p = self.page
         p.click("text=a.sql")
         self.assertIn("smoke", p.input_value("#editor"))
-        self.assertTrue(p.is_disabled("#run"))          # no connection chosen yet
+        self.assertTrue(p.is_disabled("#runtable"))          # no connection chosen yet
         p.select_option("#conn", "sqlite_tmp")
-        p.fill("#editor", "PRAGMA print = 'edited';")
+        p.fill("#editor", "PRAGMA print = 'edited'; SELECT 1 AS n;")
         self.assertIn("*", p.inner_text(".tab.active"))   # unsaved marker
         p.click("#save")
         p.wait_for_function("!document.querySelector('.tab.active').innerText.includes('*')")
         self.assertIn("edited", (self.scripts / "a.sql").read_text())
-        p.click("#run")
+        p.click("#runtable")
         p.wait_for_function("document.querySelector('#status').innerText.includes('exit 0')")
         self.assertIn("edited", p.inner_text("#output"))
 
@@ -397,7 +397,7 @@ class TestBrowser(UiCase):
         p = self.page
         p.click("#newtab")
         p.fill("#editor", "PRAGMA print = 'fresh';")
-        self.assertTrue(p.is_disabled("#run"))
+        self.assertTrue(p.is_disabled("#runtable"))
         p.once("dialog", lambda d: d.accept("fresh"))
         p.click("#saveas")
         p.wait_for_function("document.querySelector('.tab.active').innerText.startsWith('fresh.sql')")
@@ -409,15 +409,15 @@ class TestBrowser(UiCase):
         p.reload()
         p.click("text=slow.sql")
         p.select_option("#conn", "sqlite_tmp")
-        p.click("#run")
+        p.click("#runtable")
         p.wait_for_timeout(1500)                        # several ticks while running
-        self.assertTrue(p.is_disabled("#run"))
+        self.assertTrue(p.is_disabled("#runtable"))
         p.fill("#editor", p.input_value("#editor") + " ")   # UI still responsive
-        p.wait_for_function("!document.querySelector('#run').disabled")
+        p.wait_for_function("!document.querySelector('#runtable').disabled")
 
     def test_tabs_keep_own_text_and_output(self):
         p = self.page
-        (self.scripts / "b.sql").write_text("PRAGMA print = 'bee';", encoding="utf-8")
+        (self.scripts / "b.sql").write_text("PRAGMA print = 'bee'; SELECT 1 AS n;", encoding="utf-8")
         p.reload()
         p.select_option("#conn", "sqlite_tmp")
         p.click("#side >> text=a.sql")
@@ -428,7 +428,7 @@ class TestBrowser(UiCase):
         p.fill("#editor", "PRAGMA print = 'a-edit';")    # unsaved edit in a
         p.click(".tab >> text=b.sql")
         self.assertIn("bee", p.input_value("#editor"))
-        p.click("#run")
+        p.click("#runtable")
         p.wait_for_function("document.querySelector('#status').innerText.includes('exit 0')")
         self.assertIn("bee", p.inner_text("#output"))
         p.click(".tab >> text=a.sql")
@@ -465,13 +465,14 @@ class TestBrowser(UiCase):
         p.wait_for_selector("#grid table")
         self.assertEqual(p.locator("#grid th").all_inner_texts(), ["n", "s"])
         self.assertEqual(p.locator("#grid td").all_inner_texts(), ["1", "x"])
-        p.click("#side >> text=a.sql")                  # other tab: no grid
-        self.assertTrue(p.is_hidden("#grid"))
+        p.click("#side >> text=a.sql")                  # other tab: no grid (opening it is async)
+        p.wait_for_selector("#grid", state="hidden")
         p.click(".tab >> text=q.sql")                   # grid is back
         self.assertEqual(p.locator("#grid td").count(), 2)
-        p.click("#run")                                 # plain Run clears the grid
-        p.wait_for_function("document.querySelector('#status').innerText.includes('exit 0')")
-        self.assertTrue(p.is_hidden("#grid"))
+        p.fill("#editor", "SELEKT 1;")                  # a failed run clears the grid
+        p.click("#runtable")
+        p.wait_for_function("document.querySelector('#status').innerText.includes('exit 1')")
+        p.wait_for_selector("#grid", state="hidden")
 
     def run_table(self, text, js=None):
         """js (picker stub etc.) runs right after the page reload."""
@@ -528,7 +529,7 @@ class TestBrowser(UiCase):
         p.click("#newtab")
         p.fill("#editor", "x")
         self.assertTrue(p.is_disabled("#save"))
-        self.assertTrue(p.is_disabled("#run"))
+        self.assertTrue(p.is_disabled("#runtable"))
 
 
 if __name__ == "__main__":
