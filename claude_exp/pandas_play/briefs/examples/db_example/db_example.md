@@ -114,7 +114,7 @@ python3 run_sql.py <script.sql> [--output out.csv]
 | `PRAGMA load_table = 'infile table ...';` | load a csv/xlsx into a table, right here (**sqlite only**) |
 | `PRAGMA load_local = 'table [--conn NAME]';` | copy the latest result set into a local sqlite table (default `sqlite_prod`) |
 | `PRAGMA udf_extra = 'x.csv';` | register the UDFs in `x.csv` for this script (**sqlite only**) |
-| `PRAGMA fail_if_rows = 'message';` | validation stop: if the latest result set has rows, print them with the message and exit **4** without committing (rolled back); empty -> carry on. `sql_ui` shows the rows as a table with a warning |
+| `PRAGMA fail_if_rows = 'message';` | validation stop: if the latest result set has rows, print them with the message and exit **4** without committing (earlier INSERT/UPDATE/DELETE rolled back; DDL auto-commits); empty -> carry on. `sql_ui` shows the rows as a table with a warning |
 | `PRAGMA print = 'message';` | print a message at this point |
 | `PRAGMA show_result = 'off';` | don't show the final result set (top-level script only; `on` is the default) |
 | `PRAGMA script_var = 'name=value';` | define `${name}` for later PRAGMA directives -- never expanded in plain SQL. `'name=$ENVVAR'` takes an environment variable; a value may use earlier variables |
@@ -291,15 +291,15 @@ and query, join), `mysql_test/` (the same, against the local container, in datab
 
 ## Tests
 
-`python3 -m pytest` runs all 338 in `tests/` (~5 min; one file: `python3 -m pytest tests/test_x.py`).
+`python3 -m pytest` runs all 359 in `tests/` (~5 min; one file: `python3 -m pytest tests/test_x.py`).
 None needs the MySQL / DB2 servers -- drivers are tested against stand-ins and a dead port.
 
 | Area | Files |
 |---|---|
 | Drivers, connections, login | `test_db_drivers`, `test_db_db2` (stand-in `ibm_db_dbi`), `test_credentials`, `test_connections`, `test_run_sql_conn`, `test_config_loader` (`envs/` layout) |
-| `run_sql.py` and its PRAGMAs | `test_run_sql_include`, `_load_table`, `_print`, `_show_result`, `_script_var`, `_export_sheets`, `_comment_only`, `_split`, `_int_nulls` (no `.0`), `_udf` |
+| `run_sql.py` and its PRAGMAs | `test_run_sql_include`, `_load_table`, `_print`, `_show_result`, `_script_var`, `_export_sheets`, `_comment_only`, `_split`, `_int_nulls` (no `.0`), `_udf`, `_fail_if_rows` (exit 4, rollback, eject csv), `_config_dir` (all three files, no fallback, typing differs per dir) |
 | Loading | `test_load_table` (CLI flags), `test_table_loader` (class, caching, default-row rules), `test_load_local` |
-| `sql_ui` | `test_sql_ui` (API + browser, Ctrl+S), `test_sql_ui_conn` (connections, login flow), `test_sql_ui_files` (Copy/Rename/Delete, F2/Delete), `test_sql_ui_selection` (Run selected) |
+| `sql_ui` | `test_sql_ui` (API incl. `fail_if_rows` warning table, browser, Ctrl+S), `test_sql_ui_conn` (connections, login flow), `test_sql_ui_files` (Copy/Rename/Delete, F2/Delete), `test_sql_ui_selection` (Run selected) |
 | UDFs | `test_anacredit_postal_code`, `test_run_sql_udf` |
 
 ## Status

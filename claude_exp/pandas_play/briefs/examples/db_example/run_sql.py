@@ -81,7 +81,7 @@ A ninth directive
 
 is a validation stop: if the latest result set has any rows, the script halts right there,
 prints the message and the offending rows, and exits with code 4 (EXIT_ROWS_FOUND) WITHOUT
-committing -- earlier statements are rolled back. An empty result set carries on. If the
+committing -- earlier INSERT/UPDATE/DELETE are rolled back (DDL auto-commits on most databases). An empty result set carries on. If the
 environment variable RUN_SQL_EJECT_CSV is set (sql_ui does this) the offending rows are
 also written there as csv, so a caller can show them as a table.
 A config directory can be passed with --config-dir DIR: connections.json, udf_definitions.csv

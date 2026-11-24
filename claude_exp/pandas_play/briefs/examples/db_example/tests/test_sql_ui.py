@@ -192,6 +192,29 @@ class TestRunTable(UiCase):
         self.assertIn("no result set", data["output"])
         self.assertNotIn("table", data)
 
+    def test_fail_if_rows_returns_offending_rows_as_warning_table(self):
+        text = "SELECT 7 AS bad, 'x' AS why;\nPRAGMA fail_if_rows = 'found bad';\nSELECT 1 AS later;"
+        status, data = self.call("POST", "/api/run_table", self.run_body(text=text))
+        self.assertEqual((status, data["exit"]), (200, 4))
+        self.assertEqual(data["table"], {"columns": ["bad", "why"], "rows": [["7", "x"]],
+                                         "total": 1, "truncated": False})
+        self.assertIn("rows found", data["warning"])
+        self.assertIn("found bad", data["output"])
+
+    def test_fail_if_rows_empty_result_is_normal_table_without_warning(self):
+        text = "SELECT 1 AS x WHERE 0;\nPRAGMA fail_if_rows = 'never';\nSELECT 5 AS n;"
+        _, data = self.call("POST", "/api/run_table", self.run_body(text=text))
+        self.assertEqual(data["exit"], 0, data["output"])
+        self.assertEqual(data["table"]["rows"], [["5"]])
+        self.assertNotIn("warning", data)
+
+    def test_fail_if_rows_with_plain_run_has_no_table(self):
+        text = "SELECT 7 AS bad;\nPRAGMA fail_if_rows = 'm';"
+        _, data = self.call("POST", "/api/run", self.run_body(text=text))
+        self.assertEqual(data["exit"], 4)
+        self.assertNotIn("table", data)
+        self.assertIn("7", data["output"])
+
     def test_sql_error_no_table(self):
         _, data = self.call("POST", "/api/run_table", self.run_body(text="SELEKT 1;"))
         self.assertNotEqual(data["exit"], 0)
