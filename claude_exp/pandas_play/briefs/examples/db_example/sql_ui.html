@@ -429,7 +429,7 @@ async function doRun(url, selectionOnly = false) {
     if (!selectionOnly) t.dirty = false;      // a selection run saves nothing
     t.output = d.output;
     t.table = d.table || null;
-    t.status = `exit ${d.exit} (${d.seconds}s)` + (selectionOnly ? " -- selection" : "");
+    t.status = (d.warning ? "⚠ " + d.warning + " -- " : "") + `exit ${d.exit} (${d.seconds}s)` + (selectionOnly ? " -- selection" : "");
   } catch (e) {
     t.status = "error";
     t.output = e.message;

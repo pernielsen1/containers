@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 sql_ui.py [--port 8765] [--scripts-dir PATH] [--timeout 600]
-          [--conn NAME] [--connections PATH]
+          [--conn NAME] [--connections PATH] [--config-dir DIR]
 
 Local web client for run_sql.py (spec: briefs/sql_ui.md). Serves sql_ui.html
 on 127.0.0.1 only; scripts are real *.sql files in --scripts-dir (default
@@ -34,10 +34,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from connections import DEFAULT_CONNECTIONS
+from connections import DEFAULT_CONNECTIONS, resolve_config_dir
 from credentials import Credentials, env_var_names
 from db_drivers import get_driver
-from db_drivers.base import EXIT_CONNECT_FAILED
+from db_drivers.base import EXIT_CONNECT_FAILED, EXIT_ROWS_FOUND
 
 HERE = Path(__file__).resolve().parent
 SEG_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")   # one path segment, no leading dot
@@ -158,10 +158,13 @@ def require_conn(server, body):
     return conn
 
 
-def run_script(server, path, conn):
+def run_script(server, path, conn, extra_env=None):
     cmd = [sys.executable, str(HERE / "run_sql.py"), str(path), "--conn", conn,
            "--connections", str(server.connections)]
+    if server.config_dir:
+        cmd += ["--config-dir", str(server.config_dir)]
     child_env = dict(os.environ)
+    child_env.update(extra_env or {})
     cred = server.credentials.get(conn)
     if cred:
         user_var, password_var = env_var_names(conn)
@@ -257,9 +260,13 @@ def run_script_table(server, target, text, conn):
             body += "\n;"
         tmp_script.write_text(f"{body}\nPRAGMA export = '{out_csv.as_posix()}';\n",
                               encoding="utf-8", newline="")
-        result = run_script(server, tmp_script, conn)
+        eject_csv = tmp_dir / "eject.csv"       # PRAGMA fail_if_rows writes the offending rows here
+        result = run_script(server, tmp_script, conn, {"RUN_SQL_EJECT_CSV": str(eject_csv)})
         if result["exit"] == 0 and out_csv.exists():
             result["table"] = read_table(out_csv)
+        elif result["exit"] == EXIT_ROWS_FOUND and eject_csv.exists():
+            result["table"] = read_table(eject_csv)
+            result["warning"] = "PRAGMA fail_if_rows: script stopped, rows found (rolled back)"
         return result
     finally:
         tmp_script.unlink(missing_ok=True)
@@ -414,7 +421,11 @@ class Handler(BaseHTTPRequestHandler):
             raise BadRequest("not found", 404)
 
 
-def create_server(scripts_dir, port=8765, timeout=600, conn=None, connections=DEFAULT_CONNECTIONS):
+def create_server(scripts_dir, port=8765, timeout=600, conn=None, connections=None, config_dir=None):
+    if config_dir:
+        config_files = resolve_config_dir(config_dir)     # dies if anything is missing
+        connections = connections or config_files["connections.json"]
+    connections = connections or DEFAULT_CONNECTIONS
     scripts_dir = Path(scripts_dir)
     scripts_dir.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -422,6 +433,7 @@ def create_server(scripts_dir, port=8765, timeout=600, conn=None, connections=DE
     server.run_timeout = timeout
     server.default_conn = conn
     server.connections = connections
+    server.config_dir = config_dir
     server.credentials = {}     # conn name -> Credentials, in memory only
     server.run_lock = threading.Lock()
     return server
@@ -433,9 +445,11 @@ def main():
     parser.add_argument("--scripts-dir", default=str(HERE / "sql"))
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--conn", help="connection preselected in the page")
-    parser.add_argument("--connections", default=str(DEFAULT_CONNECTIONS))
+    parser.add_argument("--connections", help="connections.json path (default: --config-dir's, else next to this script)")
+    parser.add_argument("--config-dir", help="directory with connections.json, udf_definitions.csv, "
+                        "field_definitions.csv -- all required, no fallback")
     args = parser.parse_args()
-    server = create_server(args.scripts_dir, args.port, args.timeout, args.conn, args.connections)
+    server = create_server(args.scripts_dir, args.port, args.timeout, args.conn, args.connections, args.config_dir)
     print(f"sql_ui: http://127.0.0.1:{server.server_address[1]}/  (scripts: {server.scripts_dir})")
     try:
         server.serve_forever()

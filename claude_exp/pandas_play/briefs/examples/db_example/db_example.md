@@ -94,7 +94,7 @@ sqlite file must not be synced; `samples/sync.sh` copies closed snapshots to `on
 
 ```
 python3 run_sql.py <script.sql> [--output out.csv]
-        (--conn NAME [--connections PATH] | --env prod|test [--db NAME] | --config PATH [--db NAME])
+        (--conn NAME [--connections PATH] [--config-dir DIR] | --env prod|test [--db NAME] | --config PATH [--db NAME])
 ```
 
 - Runs every `;`-separated statement; `;` inside `--` / `/* */` comments, `'strings'` and
@@ -114,9 +114,17 @@ python3 run_sql.py <script.sql> [--output out.csv]
 | `PRAGMA load_table = 'infile table ...';` | load a csv/xlsx into a table, right here (**sqlite only**) |
 | `PRAGMA load_local = 'table [--conn NAME]';` | copy the latest result set into a local sqlite table (default `sqlite_prod`) |
 | `PRAGMA udf_extra = 'x.csv';` | register the UDFs in `x.csv` for this script (**sqlite only**) |
+| `PRAGMA fail_if_rows = 'message';` | validation stop: if the latest result set has rows, print them with the message and exit **4** without committing (rolled back); empty -> carry on. `sql_ui` shows the rows as a table with a warning |
 | `PRAGMA print = 'message';` | print a message at this point |
 | `PRAGMA show_result = 'off';` | don't show the final result set (top-level script only; `on` is the default) |
 | `PRAGMA script_var = 'name=value';` | define `${name}` for later PRAGMA directives -- never expanded in plain SQL. `'name=$ENVVAR'` takes an environment variable; a value may use earlier variables |
+
+**`--config-dir DIR`** reads `connections.json`, `udf_definitions.csv` and `field_definitions.csv`
+all from `DIR` instead of next to the code. All three must exist -- a missing directory or file is
+fatal, there is no fallback to the code directory. `--connections` still overrides
+`connections.json` alone. `test_config/` is a copy of the three files in which `a_key` is typed
+integer for table `test_csv_a_key`; `sql/sqlite_test/02_typeof_a_key.sql` shows `typeof(a_key)`:
+`text` by default, `integer` with `--config-dir test_config`.
 
 **`include`** splices statements in place and in order; includes nest, a diamond is fine, a
 cycle is rejected with an error naming it; a missing file is reported before anything runs.
@@ -185,7 +193,7 @@ orphan rows) into `envs/test/input`, then runs `load.sh --env test`.
 
 ```
 python3 sql_ui.py [--conn sqlite_test] [--port 8765] [--scripts-dir sql] [--timeout 600]
-                  [--connections PATH]
+                  [--connections PATH] [--config-dir DIR]
 ```
 
 Stdlib only; binds to 127.0.0.1 with no login (the SQL has full database access -- never expose

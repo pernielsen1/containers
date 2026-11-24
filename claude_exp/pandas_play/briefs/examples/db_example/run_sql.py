@@ -76,6 +76,17 @@ table in a local sqlite database: the table is replaced each time, every column 
 unless (table, field) is typed in field_definitions.csv (same rules as load_table), NULL
 stays NULL, and it is all-or-nothing. The target must be a sqlite connection other than the
 source database; duplicate column names in the result are an error (alias them).
+A ninth directive
+    PRAGMA fail_if_rows = 'optional message';
+
+is a validation stop: if the latest result set has any rows, the script halts right there,
+prints the message and the offending rows, and exits with code 4 (EXIT_ROWS_FOUND) WITHOUT
+committing -- earlier statements are rolled back. An empty result set carries on. If the
+environment variable RUN_SQL_EJECT_CSV is set (sql_ui does this) the offending rows are
+also written there as csv, so a caller can show them as a table.
+A config directory can be passed with --config-dir DIR: connections.json, udf_definitions.csv
+and field_definitions.csv are then ALL read from DIR (each must exist -- no fallback to the
+script's own directory). --connections still overrides connections.json alone.
 --output works the same way from the
 command line for the final result set. --env is the normal way to
 pick prod/test; --config overrides it with an explicit config.json
@@ -90,10 +101,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from connections import DEFAULT_CONNECTIONS, DEFAULT_LOCAL_CONNECTION, legacy_connection, load_connection
+from connections import DEFAULT_CONNECTIONS, resolve_config_dir, DEFAULT_LOCAL_CONNECTION, legacy_connection, load_connection
 from credentials import SessionCredentials
 from db_drivers import DbConnectionError, get_driver
-from db_drivers.base import EXIT_CONNECT_FAILED
+from db_drivers.base import EXIT_CONNECT_FAILED, EXIT_ROWS_FOUND
 from run_sql_udf import DEFAULT_UDF_CSV, register_udfs
 from load_table import TableLoader
 
@@ -104,6 +115,7 @@ LOAD_TABLE_PRAGMA_RE = re.compile(r"^PRAGMA\s+load_table\s*=\s*'([^']+)'$", re.I
 PRINT_PRAGMA_RE = re.compile(r"^PRAGMA\s+print\s*=\s*'([^']+)'$", re.IGNORECASE)
 SHOW_RESULT_PRAGMA_RE = re.compile(r"^PRAGMA\s+show_result\s*=\s*'([^']+)'$", re.IGNORECASE)
 LOAD_LOCAL_PRAGMA_RE = re.compile(r"^PRAGMA\s+load_local\s*=\s*'([^']+)'$", re.IGNORECASE)
+FAIL_IF_ROWS_PRAGMA_RE = re.compile(r"^PRAGMA\s+fail_if_rows\s*(?:=\s*'([^']*)')?$", re.IGNORECASE)
 SCRIPT_VAR_PRAGMA_RE = re.compile(r"^PRAGMA\s+script_var\s*=\s*'([^']+)'$", re.IGNORECASE)
 VAR_REF_RE = re.compile(r"\$\{(\w+)\}")
 
@@ -288,8 +300,18 @@ def main():
     parser.add_argument("--env", choices=["prod", "test"], help="normal mode: envs/<env>/config.json")
     parser.add_argument("--config", help="explicit config.json path -- overrides --env")
     parser.add_argument("--conn", help="named connection from connections.json (any driver)")
-    parser.add_argument("--connections", default=str(DEFAULT_CONNECTIONS), help="connections.json path")
+    parser.add_argument("--connections", help="connections.json path (default: --config-dir's, else next to this script)")
+    parser.add_argument("--config-dir", help="directory holding connections.json, udf_definitions.csv and "
+                        "field_definitions.csv -- all three required, no fallback")
     args = parser.parse_args()
+
+    udf_csv, field_definitions = DEFAULT_UDF_CSV, None
+    if args.config_dir:
+        config_files = resolve_config_dir(args.config_dir)
+        udf_csv = config_files["udf_definitions.csv"]
+        field_definitions = config_files["field_definitions.csv"]
+        args.connections = args.connections or str(config_files["connections.json"])
+    args.connections = args.connections or str(DEFAULT_CONNECTIONS)
 
     if args.conn and (args.env or args.config):
         raise SystemExit("--conn cannot be combined with --env/--config")
@@ -329,7 +351,7 @@ def main():
     # UDFs must exist before any statement runs, so udf_extra pragmas are
     # pre-scanned (their position in the script doesn't matter). sqlite only.
     if driver.supports_udf:
-        register_udfs(driver.raw_connection, DEFAULT_UDF_CSV)
+        register_udfs(driver.raw_connection, udf_csv)
     script_vars = {}
     for stmt, source_path in statements:
         text = directive_text(stmt)
@@ -345,7 +367,7 @@ def main():
 
     # one TableLoader for the whole run -- PRAGMA load_table calls share
     # it, so field_definitions.csv is read once and cached, not per call.
-    table_loader = TableLoader()
+    table_loader = TableLoader(field_definitions)
     # tracks which (resolved path, sheet name) pairs PRAGMA export --sheet
     # has already written this run, across the mother script and any
     # included children -- see write_result.
@@ -404,6 +426,19 @@ def main():
             if not driver.supports_load_table:
                 raise SystemExit(f"PRAGMA load_table: not supported by the {driver.name} driver (sqlite only)")
             table_loader.load_from_pragma(driver.raw_connection, source_path.parent, load_table_match.group(1))
+            continue
+        fail_match = FAIL_IF_ROWS_PRAGMA_RE.match(directive_text(stmt))
+        if fail_match:
+            if result_df is None:
+                raise SystemExit(f"PRAGMA fail_if_rows: no result set to check -- {stmt}")
+            if len(result_df):
+                eject_path = os.environ.get("RUN_SQL_EJECT_CSV")
+                if eject_path:
+                    write_result(result_df, eject_path)
+                print(f"ERROR: {fail_match.group(1) or 'PRAGMA fail_if_rows'} -- {len(result_df)} row(s) found")
+                print(result_df.fillna("").to_string(index=False))
+                driver.close()            # no commit: everything this run did is rolled back
+                raise SystemExit(EXIT_ROWS_FOUND)
             continue
         print_match = PRINT_PRAGMA_RE.match(directive_text(stmt))
         if print_match:

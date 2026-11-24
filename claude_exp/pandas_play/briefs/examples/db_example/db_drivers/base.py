@@ -9,6 +9,7 @@ and hands them to the constructor -- the driver itself never prompts.
 from dataclasses import dataclass
 
 
+EXIT_ROWS_FOUND = 4       # run_sql.py exit code when PRAGMA fail_if_rows finds rows (sql_ui shows them as a warning)
 EXIT_CONNECT_FAILED = 3   # run_sql.py exit code when connect() fails (sql_ui forgets the credentials)
 
 
