@@ -149,7 +149,7 @@ def _int_value(v, col):
             raise ValueError
         return int(d)
     except (ValueError, ArithmeticError):
-        raise SystemExit(f"load_local: column '{col}': {v!r} is not an int (typed in field_definitions.csv)")
+        raise SystemExit(f"load_local: column '{col}': {v!r} is not an int")
 
 
 def _float_value(v, col):
@@ -159,7 +159,7 @@ def _float_value(v, col):
     try:
         return float(v)
     except (ValueError, TypeError):
-        raise SystemExit(f"load_local: column '{col}': {v!r} is not a float (typed in field_definitions.csv)")
+        raise SystemExit(f"load_local: column '{col}': {v!r} is not a float")
 
 
 def _date_value(fmt):
@@ -176,7 +176,7 @@ def _date_value(fmt):
             except ValueError:
                 return pd.to_datetime(str(v).strip(), errors="raise").strftime(fmt)
         except (ValueError, TypeError):
-            raise SystemExit(f"load_local: column '{col}': {v!r} is not a date (typed in field_definitions.csv)")
+            raise SystemExit(f"load_local: column '{col}': {v!r} is not a date")
     return convert
 
 
@@ -200,11 +200,11 @@ def resolve_delimiter(value):
     return value.replace("\\t", "\t")
 
 
-def build_create_table_sql(table, columns, field_types, column_renames):
+def build_create_table_sql(table, columns, field_types, column_renames, source="field_definitions.csv"):
     sql_names = [column_renames.get(c, c) for c in columns]
     duplicates = {n for n in sql_names if sql_names.count(n) > 1}
     if duplicates:
-        raise SystemExit(f"field_definitions.csv: sql_column_name collision on {duplicates} for table {table}")
+        raise SystemExit(f"{source}: sql_column_name collision on {duplicates} for table {table}")
     cols_sql = ", ".join(
         f'"{name}" {SQL_TYPES.get(field_types.get(c), "TEXT")}' for c, name in zip(columns, sql_names)
     )
@@ -385,7 +385,10 @@ class TableLoader:
             raise SystemExit(f"load_local: duplicate column name(s) after sql_column_name renames: {dupes}")
 
         converters = [RESULT_CONVERTERS.get(field_types.get(c), _text_value) for c in columns]
-        params = [tuple(conv(v, c) for conv, c, v in zip(converters, columns, row)) for row in rows]
+        try:
+            params = [tuple(conv(v, c) for conv, c, v in zip(converters, columns, row)) for row in rows]
+        except SystemExit as e:
+            raise SystemExit(f"{e} (typed in {self.field_definitions_path.name})")
 
         cols_sql = ", ".join(
             '"{}" {}'.format(name.replace('"', '""'), SQL_TYPES.get(field_types.get(c), "TEXT"))
@@ -435,7 +438,8 @@ class TableLoader:
         field_types, column_renames = self._defs_for_columns(table, columns)
 
         conn.execute(f'DROP TABLE IF EXISTS "{table}"')
-        conn.execute(build_create_table_sql(table, columns, field_types, column_renames))
+        conn.execute(build_create_table_sql(table, columns, field_types, column_renames,
+                                            self.field_definitions_path.name))
         insert_sql = f'INSERT INTO "{table}" VALUES ({", ".join("?" for _ in columns)})'
 
         start = time.perf_counter()

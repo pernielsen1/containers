@@ -9,7 +9,7 @@ directory with `python3`.
 ```
 python3 sql_ui.py                                   # browser UI on http://127.0.0.1:8765/
 python3 run_sql.py sql/sqlite_test/01_hello.sql --conn sqlite_test
-python3 -m pytest                                   # 338 tests, ~5 minutes
+python3 -m pytest                                   # 388 tests, ~5 minutes
 ```
 
 ## Layout
@@ -19,7 +19,8 @@ db_example/
   run_sql.py              run a .sql script on any connection; show / export the last result set
   sql_ui.py, sql_ui.html  browser UI for run_sql.py
   connections.json        named connections: sqlite_prod, sqlite_test, mysql_local, db2_local
-  connections.py          loads connections.json; maps the legacy --env/--db/--config to sqlite
+  app_config.json         optional, you create it: where connections.json is
+  connections.py          finds and loads connections.json; maps the legacy --env/--db/--config to sqlite
   credentials.py          user id / password: env vars, else one hidden prompt per session
   db_drivers/             one file per database: base.py (contract), db_sqlite.py, db_mysql.py,
                           db_db2.py, __init__.py (registry)
@@ -50,10 +51,49 @@ Every run goes through a **driver**, chosen by a named connection in `connection
 }
 ```
 
-`run_sql.py script.sql --conn NAME` (`--connections PATH` for another file). The older
+`run_sql.py script.sql --conn NAME`. The older
 `--env prod|test [--db NAME]` / `--config PATH` still work -- they become a sqlite connection --
 but can't be combined with `--conn`. More sqlite databases = more entries, e.g.
 `{"driver": "sqlite", "env": "test", "db": "mydb"}`.
+
+### Where `connections.json` is
+
+To keep it outside the code directory, create `app_config.json` next to the code:
+
+```json
+{"connections": "~/my_config/connections.json"}
+```
+
+`run_sql.py` and `sql_ui.py` use the first of these that applies:
+
+1. `--connections PATH`
+2. `--config-dir DIR` -> `DIR/connections.json`
+3. `app_config.json`
+4. `connections.json` next to the code
+
+A relative path in `app_config.json` is relative to the folder of `app_config.json`; `~` is
+expanded. A file it names that doesn't exist is an error (no fall back to the root file), and so
+are invalid JSON and unknown keys. `app_config.json` is only read when 1 and 2 are absent.
+`sql_ui` reads it at start-up (restart after a change); `connections.json` itself is re-read on
+each request.
+
+### Typing per connection
+
+A connection may name its own typing file (format under *Loading data*):
+
+```json
+"db2_local": {"driver": "db2", "host": "localhost", "port": 50000, "database": "SAMPLE",
+              "field_definitions": "db2_fields.csv"}
+```
+
+- It applies to runs on that connection: `PRAGMA load_table`, and `PRAGMA load_local` where it is
+  the **source** (`--conn`). The target connection's setting is ignored.
+- It **replaces** the `field_definitions.csv` that would otherwise apply (`--config-dir`'s, else
+  the root one) -- the two are not merged, default rows included.
+- A relative path is relative to the folder of `connections.json`; `~` is expanded. A missing file
+  stops the run before any statement.
+- `--env` / `--config` runs and the `load_table.py` command line have no connection entry, so no
+  such setting.
 
 | Driver | Package | Notes |
 |---|---|---|
@@ -94,7 +134,8 @@ sqlite file must not be synced; `samples/sync.sh` copies closed snapshots to `on
 
 ```
 python3 run_sql.py <script.sql> [--output out.csv]
-        (--conn NAME [--connections PATH] [--config-dir DIR] | --env prod|test [--db NAME] | --config PATH [--db NAME])
+        (--conn NAME | --env prod|test [--db NAME] | --config PATH [--db NAME])
+        [--connections PATH] [--config-dir DIR]
 ```
 
 - Runs every `;`-separated statement; `;` inside `--` / `/* */` comments, `'strings'` and
@@ -122,7 +163,8 @@ python3 run_sql.py <script.sql> [--output out.csv]
 **`--config-dir DIR`** reads `connections.json`, `udf_definitions.csv` and `field_definitions.csv`
 all from `DIR` instead of next to the code. All three must exist -- a missing directory or file is
 fatal, there is no fallback to the code directory. `--connections` still overrides
-`connections.json` alone. `test_config/` is a copy of the three files in which `a_key` is typed
+`connections.json` alone, and a connection's own `field_definitions` overrides the directory's
+`field_definitions.csv`. `test_config/` is a copy of the three files in which `a_key` is typed
 integer for table `test_csv_a_key`; `sql/sqlite_test/02_typeof_a_key.sql` shows `typeof(a_key)`:
 `text` by default, `integer` with `--config-dir test_config`.
 
@@ -150,7 +192,8 @@ PRAGMA load_local = 'dk_customers --conn sqlite_test';         -- into another s
 - The table is **always replaced** -- a throwaway copy, never a place for edits -- in one
   transaction with every value converted first, so a failed load leaves the old copy untouched.
 - **Typing = the `load_table` rule:** every column is `TEXT` (a `DECIMAL` `99.50` stays exactly
-  `'99.50'`; timestamps are ISO text) unless `field_definitions.csv` lists `(table, field)` --
+  `'99.50'`; timestamps are ISO text) unless the source connection's field definitions list
+  `(table, field)` --
   then `int`, `float`, `date`, `datetime`, plus `sql_column_name` renames. NULL stays NULL; a blank
   string in a typed numeric/date column becomes NULL; an unconvertible value is an error naming the
   column; `9999-12-31` survives. A table's own row naming a column that isn't in the result is an
@@ -172,8 +215,9 @@ error, never garbled text), `--delimiter` (default `;`), `--decimal` (default `,
 only; a `.` is still accepted unless you pass `--decimal .`).
 
 **Typing:** every column is TEXT -- no inference, no NaN trap -- unless
-`field_definitions.csv` (`table;field;type;sql_column_name`, always the one next to
-`load_table.py`) lists it. Types: `int`/`integer`, `float`, `date`, `datetime`/`timestamp`, `str`
+the field definitions (`table;field;type;sql_column_name`) list it. The command line uses
+`field_definitions.csv` next to `load_table.py`; under `run_sql.py` see *Typing per connection*
+and `--config-dir`. Types: `int`/`integer`, `float`, `date`, `datetime`/`timestamp`, `str`
 (explicit no-op); `sql_column_name` stores the column under another name. A row with a **blank
 table** (`;my_key;int;`) is a default for that field name in every table that has it; a row naming
 the table wins outright (type *and* rename, not merged), e.g. `t;my_key;str;` opts one table out
@@ -291,12 +335,12 @@ and query, join), `mysql_test/` (the same, against the local container, in datab
 
 ## Tests
 
-`python3 -m pytest` runs all 359 in `tests/` (~5 min; one file: `python3 -m pytest tests/test_x.py`).
+`python3 -m pytest` runs all 388 in `tests/` (~5 min; one file: `python3 -m pytest tests/test_x.py`).
 None needs the MySQL / DB2 servers -- drivers are tested against stand-ins and a dead port.
 
 | Area | Files |
 |---|---|
-| Drivers, connections, login | `test_db_drivers`, `test_db_db2` (stand-in `ibm_db_dbi`), `test_credentials`, `test_connections`, `test_run_sql_conn`, `test_config_loader` (`envs/` layout) |
+| Drivers, connections, login | `test_db_drivers`, `test_db_db2` (stand-in `ibm_db_dbi`), `test_credentials`, `test_connections`, `test_connection_config` (`app_config.json`, per-connection typing), `test_run_sql_conn`, `test_config_loader` (`envs/` layout) |
 | `run_sql.py` and its PRAGMAs | `test_run_sql_include`, `_load_table`, `_print`, `_show_result`, `_script_var`, `_export_sheets`, `_comment_only`, `_split`, `_int_nulls` (no `.0`), `_udf`, `_fail_if_rows` (exit 4, rollback, eject csv), `_config_dir` (all three files, no fallback, typing differs per dir) |
 | Loading | `test_load_table` (CLI flags), `test_table_loader` (class, caching, default-row rules), `test_load_local` |
 | `sql_ui` | `test_sql_ui` (API incl. `fail_if_rows` warning table, browser, Ctrl+S), `test_sql_ui_conn` (connections, login flow), `test_sql_ui_files` (Copy/Rename/Delete, F2/Delete), `test_sql_ui_selection` (Run selected) |

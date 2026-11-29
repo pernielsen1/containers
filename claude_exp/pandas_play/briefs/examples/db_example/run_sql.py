@@ -86,7 +86,10 @@ environment variable RUN_SQL_EJECT_CSV is set (sql_ui does this) the offending r
 also written there as csv, so a caller can show them as a table.
 A config directory can be passed with --config-dir DIR: connections.json, udf_definitions.csv
 and field_definitions.csv are then ALL read from DIR (each must exist -- no fallback to the
-script's own directory). --connections still overrides connections.json alone.
+script's own directory). --connections still overrides connections.json alone. Without either,
+app_config.json {"connections": "path"} next to the code says where connections.json is.
+A connection's own "field_definitions" entry replaces the field_definitions.csv for runs on
+that connection (load_table and load_local).
 --output works the same way from the
 command line for the final result set. --env is the normal way to
 pick prod/test; --config overrides it with an explicit config.json
@@ -101,7 +104,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from connections import DEFAULT_CONNECTIONS, resolve_config_dir, DEFAULT_LOCAL_CONNECTION, legacy_connection, load_connection
+from connections import (DEFAULT_LOCAL_CONNECTION, connections_path, field_definitions_for,
+                         legacy_connection, load_connection, resolve_config_dir)
 from credentials import SessionCredentials
 from db_drivers import DbConnectionError, get_driver
 from db_drivers.base import EXIT_CONNECT_FAILED, EXIT_ROWS_FOUND
@@ -300,26 +304,30 @@ def main():
     parser.add_argument("--env", choices=["prod", "test"], help="normal mode: envs/<env>/config.json")
     parser.add_argument("--config", help="explicit config.json path -- overrides --env")
     parser.add_argument("--conn", help="named connection from connections.json (any driver)")
-    parser.add_argument("--connections", help="connections.json path (default: --config-dir's, else next to this script)")
+    parser.add_argument("--connections", help="connections.json path (default: --config-dir's, "
+                        "else app_config.json's, else next to this script)")
     parser.add_argument("--config-dir", help="directory holding connections.json, udf_definitions.csv and "
                         "field_definitions.csv -- all three required, no fallback")
     args = parser.parse_args()
 
-    udf_csv, field_definitions = DEFAULT_UDF_CSV, None
+    udf_csv, field_definitions, config_files = DEFAULT_UDF_CSV, None, None
     if args.config_dir:
         config_files = resolve_config_dir(args.config_dir)
         udf_csv = config_files["udf_definitions.csv"]
         field_definitions = config_files["field_definitions.csv"]
-        args.connections = args.connections or str(config_files["connections.json"])
-    args.connections = args.connections or str(DEFAULT_CONNECTIONS)
 
     if args.conn and (args.env or args.config):
         raise SystemExit("--conn cannot be combined with --env/--config")
     if not args.conn and not args.env and not args.config:
         raise SystemExit("pass --conn <name> (or --env prod|test, or --config <path>)")
+    # resolved after the argument checks; also used by PRAGMA load_local, so
+    # needed for the legacy flags too.
+    args.connections = connections_path(args.connections, config_files)
     if args.conn:
         conn_cfg = load_connection(args.conn, args.connections)
         conn_name = args.conn
+        # the run's (source) connection decides the typing, also for load_local
+        field_definitions = field_definitions_for(conn_name, conn_cfg, args.connections) or field_definitions
     else:
         conn_cfg = legacy_connection(args.env, args.config, args.db)
         conn_name = "sqlite"

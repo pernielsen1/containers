@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from connections import DEFAULT_CONNECTIONS, resolve_config_dir
+from connections import connections_path, resolve_config_dir
 from credentials import Credentials, env_var_names
 from db_drivers import get_driver
 from db_drivers.base import EXIT_CONNECT_FAILED, EXIT_ROWS_FOUND
@@ -422,10 +422,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def create_server(scripts_dir, port=8765, timeout=600, conn=None, connections=None, config_dir=None):
+    config_files = resolve_config_dir(config_dir) if config_dir else None     # dies if anything is missing
+    # absolute: run_sql.py runs with cwd=HERE, not the folder sql_ui was started in
+    connections = connections_path(connections, config_files).resolve()
     if config_dir:
-        config_files = resolve_config_dir(config_dir)     # dies if anything is missing
-        connections = connections or config_files["connections.json"]
-    connections = connections or DEFAULT_CONNECTIONS
+        config_dir = Path(config_dir).expanduser().resolve()
     scripts_dir = Path(scripts_dir)
     scripts_dir.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -445,7 +446,8 @@ def main():
     parser.add_argument("--scripts-dir", default=str(HERE / "sql"))
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--conn", help="connection preselected in the page")
-    parser.add_argument("--connections", help="connections.json path (default: --config-dir's, else next to this script)")
+    parser.add_argument("--connections", help="connections.json path (default: --config-dir's, "
+                        "else app_config.json's, else next to this script)")
     parser.add_argument("--config-dir", help="directory with connections.json, udf_definitions.csv, "
                         "field_definitions.csv -- all required, no fallback")
     args = parser.parse_args()
