@@ -25,6 +25,8 @@ db_example/
   db_drivers/             one file per database: base.py (contract), db_sqlite.py, db_mysql.py,
                           db_db2.py, __init__.py (registry)
   load_table.py           csv/xlsx -> sqlite table; TableLoader (also behind PRAGMA load_local)
+  load_accounts.py        versioned accounts/ csv files -> accounts_all, accounts_first_last
+                          in accounts.db (brief: load_accounts.md; query with --conn accounts_test)
   field_definitions.csv   column typing for load_table / load_local
   config_loader.py        reads db_storage_dir from a config.json
   run_sql_udf.py          UDF loader + built-in UDFs; udf_definitions.csv = the always-on UDFs
@@ -335,7 +337,7 @@ and query, join), `mysql_test/` (the same, against the local container, in datab
 
 ## Tests
 
-`python3 -m pytest` runs all 388 in `tests/` (~5 min; one file: `python3 -m pytest tests/test_x.py`).
+`python3 -m pytest` runs all 423 in `tests/` (~5 min; one file: `python3 -m pytest tests/test_x.py`).
 None needs the MySQL / DB2 servers -- drivers are tested against stand-ins and a dead port.
 
 | Area | Files |
@@ -343,6 +345,7 @@ None needs the MySQL / DB2 servers -- drivers are tested against stand-ins and a
 | Drivers, connections, login | `test_db_drivers`, `test_db_db2` (stand-in `ibm_db_dbi`), `test_credentials`, `test_connections`, `test_connection_config` (`app_config.json`, per-connection typing), `test_run_sql_conn`, `test_config_loader` (`envs/` layout) |
 | `run_sql.py` and its PRAGMAs | `test_run_sql_include`, `_load_table`, `_print`, `_show_result`, `_script_var`, `_export_sheets`, `_comment_only`, `_split`, `_int_nulls` (no `.0`), `_udf`, `_fail_if_rows` (exit 4, rollback, eject csv), `_config_dir` (all three files, no fallback, typing differs per dir) |
 | Loading | `test_load_table` (CLI flags), `test_table_loader` (class, caching, default-row rules), `test_load_local` |
+| `load_accounts.py` | `test_load_accounts` (newest wins, changing attributes, first/last period, abort cases) |
 | `sql_ui` | `test_sql_ui` (API incl. `fail_if_rows` warning table, browser, Ctrl+S), `test_sql_ui_conn` (connections, login flow), `test_sql_ui_files` (Copy/Rename/Delete, F2/Delete), `test_sql_ui_selection` (Run selected) |
 | UDFs | `test_anacredit_postal_code`, `test_run_sql_udf` |
 
@@ -352,3 +355,4 @@ None needs the MySQL / DB2 servers -- drivers are tested against stand-ins and a
   one: `pip install ibm_db`, edit `db2_local` in `connections.json`, run `sql/db2_test/01_hello.sql`,
   then `02_load_local.sql`. A failure comes back as one line (exit 3) -- send it to fix the driver.
 - Known cosmetic: a datetime column containing NULL prints `NaT` in the console output.
+
