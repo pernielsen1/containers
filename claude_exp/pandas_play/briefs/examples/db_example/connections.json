@@ -1,7 +1,7 @@
 {
   "sqlite_prod": {"driver": "sqlite", "env": "prod", "db": "download"},
   "sqlite_test": {"driver": "sqlite", "env": "test", "db": "download"},
-  "accounts_test": {"driver": "sqlite", "env": "test", "db": "accounts"},
+  "counterparties_test": {"driver": "sqlite", "env": "test", "db": "counterparties"},
   "mysql_local": {"driver": "mysql", "host": "127.0.0.1", "port": 3306},
   "db2_local": {"driver": "db2", "host": "localhost", "port": 50000, "database": "SAMPLE"}
 }

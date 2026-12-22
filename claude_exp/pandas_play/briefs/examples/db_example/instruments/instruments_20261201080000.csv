@@ -1,0 +1,4 @@
+﻿period;cp_id;instrument_id;instrument_type;amount;currency
+202611;CP001;I1;loan;900;EUR
+202611;CP003;I2;bond;500;SEK
+202611;CP001;I3;bond;200;EUR
