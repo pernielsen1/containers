@@ -34,7 +34,7 @@ One script loads all three datasets with `load_table` (`TableLoader`), with the 
 
 1. **`<dataset>_all`** -- one row per key: the key columns and every attribute
    found in any of its files. Where the combination is in several files, the newest name wins.
-2. **`<dataset>_first_last`** -- one row per key without `period`: `cp_id` (`instruments`:
+2. **`<dataset>_first_last`** -- an SQL view on `<dataset>_all`, one row per key without `period`: `cp_id` (`instruments`:
    `cp_id, instrument_id`), `first_period, last_period` (lowest and highest period it is found in).
 
 ## Decisions
@@ -67,7 +67,7 @@ Empty attribute values are allowed; all attributes are stored as text.
 
 ## Output
 
-The six tables in `counterparties.db`, in the `db_storage_dir` picked by `--env test|prod` (or
+Three tables and three views in `counterparties.db`, in the `db_storage_dir` picked by `--env test|prod` (or
 `--config`), as for `load_table.py`. No csv export. Query with `--conn counterparties_test`.
 
 ## Form
@@ -77,6 +77,6 @@ directories; default: next to the script)
 
 - Every file is checked, including ones that turn out not to be relevant.
 - A missing dataset directory, or one with no files, aborts the run.
-- `TableLoader.load` commits by itself, so load into a staging database and replace the tables
+- `TableLoader.load` commits by itself, so load into a staging database and replace the tables and views
   in one transaction only when everything has passed.
 - Tests (pytest) are written before the code; a few sample files per directory.

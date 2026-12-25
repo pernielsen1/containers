@@ -26,7 +26,7 @@ db_example/
                           db_db2.py, __init__.py (registry)
   load_table.py           csv/xlsx -> sqlite table; TableLoader (also behind PRAGMA load_local)
   load_counterparties.py  versioned counterparties/ validations/ instruments/ csv files ->
-                          <name>_all, <name>_first_last in counterparties.db
+                          <name>_all (+ view <name>_first_last) in counterparties.db
                           (brief: load_counterparties.md; query with --conn counterparties_test)
   field_definitions.csv   column typing for load_table / load_local
   config_loader.py        reads db_storage_dir from a config.json

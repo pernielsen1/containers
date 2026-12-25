@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Build <dataset>_all and <dataset>_first_last for counterparties, validations and
+Build the table <dataset>_all and the view <dataset>_first_last for counterparties, validations and
 instruments from the versioned csv files in the folder of the same name.
 Brief: load_counterparties.md
 
@@ -9,7 +9,7 @@ Usage: python3 load_counterparties.py (--env test|prod | --config PATH) [--data-
 Full rebuild: every <dataset>/<dataset>_YYYYMMDD*.csv (alphabetic order = age)
 is checked and loaded into a temporary staging database, newest first. Only the
 key columns (KEYS) are mandatory; the attributes may differ between files.
-Only when all files of all datasets are correct are the tables in
+Only when all files of all datasets are correct are the tables and views in
 counterparties.db replaced, in one transaction.
 """
 import argparse
@@ -145,7 +145,7 @@ def stage(staging, dataset, files):
 
 
 def publish(db_path, staging, attributes_by_dataset):
-    """Replace the tables of all datasets in one transaction."""
+    """Replace the tables and views of all datasets in one transaction."""
     conn = sqlite3.connect(db_path, isolation_level=None)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -154,22 +154,21 @@ def publish(db_path, staging, attributes_by_dataset):
             keys = KEYS[dataset]
             ids = ", ".join(keys[1:])
             columns = keys + attributes
+            # first_last used to be a table, so drop it as whatever it is now
+            old = conn.execute("SELECT type FROM sqlite_master WHERE name = ?", (first_last,)).fetchone()
+            if old:
+                conn.execute(f"DROP {old[0].upper()} {first_last}")
             conn.execute(f"DROP TABLE IF EXISTS {table}")
-            conn.execute(f"DROP TABLE IF EXISTS {first_last}")
             create_all_table(conn, table, keys, attributes)
             placeholders = ", ".join("?" for _ in columns)
             conn.executemany(
                 f"INSERT INTO {table} VALUES ({placeholders})",
                 staging.execute(f"SELECT {quoted(columns)} FROM {table}"),
             )
-            id_columns = "".join(f"{k} TEXT NOT NULL, " for k in keys[1:])
             conn.execute(
-                f"CREATE TABLE {first_last} ({id_columns}first_period INTEGER NOT NULL,"
-                f" last_period INTEGER NOT NULL, PRIMARY KEY ({ids}))"
-            )
-            conn.execute(
-                f"INSERT INTO {first_last}"
-                f" SELECT {ids}, MIN(period), MAX(period) FROM {table} GROUP BY {ids}"
+                f"CREATE VIEW {first_last} AS"
+                f" SELECT {ids}, MIN(period) AS first_period, MAX(period) AS last_period"
+                f" FROM {table} GROUP BY {ids}"
             )
         conn.execute("COMMIT")
     finally:

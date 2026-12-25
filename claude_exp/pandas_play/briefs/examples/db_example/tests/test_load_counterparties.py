@@ -274,6 +274,19 @@ def test_bad_file_in_one_dataset_leaves_all_of_them_untouched(app):
         assert app.all(name) == [(202601, "CP1", "a", "b")]
 
 
+def test_first_last_is_a_view_and_replaces_an_old_table(app):
+    view = f"{app.dataset}_first_last"
+    app.db.parent.mkdir()
+    conn = sqlite3.connect(app.db)
+    conn.execute(f"CREATE TABLE {view} (cp_id TEXT)")   # as built by earlier versions
+    conn.close()
+    app.file(OLD, "202601;CP1;a;b")
+    app.ok()
+    app.ok()   # and a view from the previous run is replaced too
+    assert app.query(f"SELECT type FROM sqlite_master WHERE name = '{view}'") == [("view",)]
+    assert app.first_last() == [("CP1", 202601, 202601)]
+
+
 INSTRUMENT_HEADER = "period;cp_id;instrument_id;amount\n"
 
 
